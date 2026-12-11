@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23ffd24a'/%3E%3C/svg%3E">
 <title>Lowtide</title>
 <style>
 :root {
@@ -46,7 +47,11 @@ body.playing #hud { display: block; }
 #toast { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); text-align: center; width: max-content; max-width: 80vw; }
 #toast div { font-size: 22px; color: var(--sun); animation: pop 2.3s ease forwards; }
 @keyframes pop { 0% { opacity: 0; transform: translateY(8px); } 12% { opacity: 1; transform: none; } 75% { opacity: 1; } 100% { opacity: 0; } }
-#minimap { width: 150px; height: 150px; border-radius: 50%; border: 4px solid var(--ink); background: #1c4e86; }
+#minimap { width: 168px; height: 168px; border-radius: 50%; border: 4px solid var(--ink); background: #1c4e86; }
+#map { position: fixed; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center; background: rgba(20,32,43,.72); pointer-events: auto; }
+#map .mapframe { width: min(920px, 94vw); }
+#map canvas { width: 100%; height: auto; display: block; background: #1c4e86; border: 4px solid var(--ink); border-radius: 10px; cursor: crosshair; }
+#map p { margin: 8px 0 0; text-align: center; font: 600 16px/1.3 var(--body); text-shadow: none; }
 .screen, #dlg, #shop, #pause, #log {
   position: fixed; z-index: 5; color: var(--paper);
 }
@@ -95,7 +100,7 @@ button.alt { background: #243244; color: var(--paper); }
     <div id="speed"></div>
   </div>
   <div id="hotbar"></div>
-  <div class="bl"><canvas id="minimap" width="150" height="150"></canvas></div>
+  <div class="bl"><canvas id="minimap" width="168" height="168"></canvas></div>
   <div id="hint"></div>
   <div id="toast"></div>
 </div>
@@ -125,6 +130,12 @@ button.alt { background: #243244; color: var(--paper); }
     <button type="button" id="resume">Resume</button>
   </div>
 </div>
+<div id="map" class="hidden">
+  <div class="mapframe">
+    <canvas id="mapCanvas" width="920" height="680"></canvas>
+    <p>Click a spot for a purple pin. Yellow is the job. M closes.</p>
+  </div>
+</div>
 <div id="title" class="screen">
   <div class="by">GROK 2</div>
   <h1>LOWTIDE</h1>
@@ -142,6 +153,7 @@ button.alt { background: #243244; color: var(--paper); }
     <dt>Swim</dt><dd>Space up, C down. The blue bar is air.</dd>
     <dt>Items</dt><dd>1–9 and 0 on the hotbar. 1 fists, 2 pistol, 3 shotgun, 4 smg. Click to fire.</dd>
     <dt>Jobs</dt><dd>Tab</dd>
+    <dt>Map</dt><dd>M opens the town. Click a spot for a purple pin. Jobs mark yellow.</dd>
   </dl>
 </div>
 <script>
@@ -480,9 +492,9 @@ window.LOWTIDE_SHARE = true;
   function mergeUniforms(uniforms) {
     const merged = {};
     for (let u = 0; u < uniforms.length; u++) {
-      const tmp = cloneUniforms(uniforms[u]);
-      for (const p in tmp) {
-        merged[p] = tmp[p];
+      const tmp2 = cloneUniforms(uniforms[u]);
+      for (const p in tmp2) {
+        merged[p] = tmp2[p];
       }
     }
     return merged;
@@ -7251,6 +7263,69 @@ window.LOWTIDE_SHARE = true;
       dispose
     };
   }
+  function CubicPoly() {
+    let c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+    function init(x0, x1, t0, t1) {
+      c0 = x0;
+      c1 = t0;
+      c2 = -3 * x0 + 3 * x1 - 2 * t0 - t1;
+      c3 = 2 * x0 - 2 * x1 + t0 + t1;
+    }
+    return {
+      initCatmullRom: function(x0, x1, x2, x3, tension) {
+        init(x1, x2, tension * (x2 - x0), tension * (x3 - x1));
+      },
+      initNonuniformCatmullRom: function(x0, x1, x2, x3, dt0, dt1, dt2) {
+        let t1 = (x1 - x0) / dt0 - (x2 - x0) / (dt0 + dt1) + (x2 - x1) / dt1;
+        let t2 = (x2 - x1) / dt1 - (x3 - x1) / (dt1 + dt2) + (x3 - x2) / dt2;
+        t1 *= dt1;
+        t2 *= dt1;
+        init(x1, x2, t1, t2);
+      },
+      calc: function(t) {
+        const t2 = t * t;
+        const t3 = t2 * t;
+        return c0 + c1 * t + c2 * t2 + c3 * t3;
+      }
+    };
+  }
+  function CatmullRom(t, p0, p1, p2, p3) {
+    const v0 = (p2 - p0) * 0.5;
+    const v1 = (p3 - p1) * 0.5;
+    const t2 = t * t;
+    const t3 = t * t2;
+    return (2 * p1 - 2 * p2 + v0 + v1) * t3 + (-3 * p1 + 3 * p2 - 2 * v0 - v1) * t2 + v0 * t + p1;
+  }
+  function QuadraticBezierP0(t, p) {
+    const k = 1 - t;
+    return k * k * p;
+  }
+  function QuadraticBezierP1(t, p) {
+    return 2 * (1 - t) * t * p;
+  }
+  function QuadraticBezierP2(t, p) {
+    return t * t * p;
+  }
+  function QuadraticBezier(t, p0, p1, p2) {
+    return QuadraticBezierP0(t, p0) + QuadraticBezierP1(t, p1) + QuadraticBezierP2(t, p2);
+  }
+  function CubicBezierP0(t, p) {
+    const k = 1 - t;
+    return k * k * k * p;
+  }
+  function CubicBezierP1(t, p) {
+    const k = 1 - t;
+    return 3 * k * k * t * p;
+  }
+  function CubicBezierP2(t, p) {
+    return 3 * (1 - t) * t * t * p;
+  }
+  function CubicBezierP3(t, p) {
+    return t * t * t * p;
+  }
+  function CubicBezier(t, p0, p1, p2, p3) {
+    return CubicBezierP0(t, p0) + CubicBezierP1(t, p1) + CubicBezierP2(t, p2) + CubicBezierP3(t, p3);
+  }
   function convertArray(array, type, forceClone) {
     if (!array || // let 'undefined' and 'null' pass
     !forceClone && array.constructor === type) return array;
@@ -7278,7 +7353,7 @@ window.LOWTIDE_SHARE = true;
       }
     }
   }
-  var REVISION, CullFaceNone, CullFaceBack, CullFaceFront, PCFShadowMap, PCFSoftShadowMap, VSMShadowMap, FrontSide, BackSide, DoubleSide, NoBlending, NormalBlending, AdditiveBlending, SubtractiveBlending, MultiplyBlending, CustomBlending, AddEquation, SubtractEquation, ReverseSubtractEquation, MinEquation, MaxEquation, ZeroFactor, OneFactor, SrcColorFactor, OneMinusSrcColorFactor, SrcAlphaFactor, OneMinusSrcAlphaFactor, DstAlphaFactor, OneMinusDstAlphaFactor, DstColorFactor, OneMinusDstColorFactor, SrcAlphaSaturateFactor, ConstantColorFactor, OneMinusConstantColorFactor, ConstantAlphaFactor, OneMinusConstantAlphaFactor, NeverDepth, AlwaysDepth, LessDepth, LessEqualDepth, EqualDepth, GreaterEqualDepth, GreaterDepth, NotEqualDepth, MultiplyOperation, MixOperation, AddOperation, NoToneMapping, LinearToneMapping, ReinhardToneMapping, CineonToneMapping, ACESFilmicToneMapping, CustomToneMapping, AgXToneMapping, NeutralToneMapping, UVMapping, CubeReflectionMapping, CubeRefractionMapping, EquirectangularReflectionMapping, EquirectangularRefractionMapping, CubeUVReflectionMapping, RepeatWrapping, ClampToEdgeWrapping, MirroredRepeatWrapping, NearestFilter, NearestMipmapNearestFilter, NearestMipmapLinearFilter, LinearFilter, LinearMipmapNearestFilter, LinearMipmapLinearFilter, UnsignedByteType, ByteType, ShortType, UnsignedShortType, IntType, UnsignedIntType, FloatType, HalfFloatType, UnsignedShort4444Type, UnsignedShort5551Type, UnsignedInt248Type, UnsignedInt5999Type, AlphaFormat, RGBFormat, RGBAFormat, LuminanceFormat, LuminanceAlphaFormat, DepthFormat, DepthStencilFormat, RedFormat, RedIntegerFormat, RGFormat, RGIntegerFormat, RGBAIntegerFormat, RGB_S3TC_DXT1_Format, RGBA_S3TC_DXT1_Format, RGBA_S3TC_DXT3_Format, RGBA_S3TC_DXT5_Format, RGB_PVRTC_4BPPV1_Format, RGB_PVRTC_2BPPV1_Format, RGBA_PVRTC_4BPPV1_Format, RGBA_PVRTC_2BPPV1_Format, RGB_ETC1_Format, RGB_ETC2_Format, RGBA_ETC2_EAC_Format, RGBA_ASTC_4x4_Format, RGBA_ASTC_5x4_Format, RGBA_ASTC_5x5_Format, RGBA_ASTC_6x5_Format, RGBA_ASTC_6x6_Format, RGBA_ASTC_8x5_Format, RGBA_ASTC_8x6_Format, RGBA_ASTC_8x8_Format, RGBA_ASTC_10x5_Format, RGBA_ASTC_10x6_Format, RGBA_ASTC_10x8_Format, RGBA_ASTC_10x10_Format, RGBA_ASTC_12x10_Format, RGBA_ASTC_12x12_Format, RGBA_BPTC_Format, RGB_BPTC_SIGNED_Format, RGB_BPTC_UNSIGNED_Format, RED_RGTC1_Format, SIGNED_RED_RGTC1_Format, RED_GREEN_RGTC2_Format, SIGNED_RED_GREEN_RGTC2_Format, InterpolateDiscrete, InterpolateLinear, InterpolateSmooth, ZeroCurvatureEnding, ZeroSlopeEnding, WrapAroundEnding, BasicDepthPacking, RGBADepthPacking, TangentSpaceNormalMap, ObjectSpaceNormalMap, NoColorSpace, SRGBColorSpace, LinearSRGBColorSpace, LinearTransfer, SRGBTransfer, KeepStencilOp, AlwaysStencilFunc, NeverCompare, LessCompare, EqualCompare, LessEqualCompare, GreaterCompare, NotEqualCompare, GreaterEqualCompare, AlwaysCompare, StaticDrawUsage, GLSL3, WebGLCoordinateSystem, WebGPUCoordinateSystem, EventDispatcher, _lut, _seed, DEG2RAD, RAD2DEG, MathUtils, Vector2, Matrix3, _m3, _cache, ColorManagement, REC709_PRIMARIES, REC709_LUMINANCE_COEFFICIENTS, D65, LINEAR_REC709_TO_XYZ, XYZ_TO_LINEAR_REC709, _canvas, ImageUtils, _sourceId, Source, _textureId, Texture, Vector4, RenderTarget, WebGLRenderTarget, DataArrayTexture, Data3DTexture, Quaternion, Vector3, _vector$c, _quaternion$4, Box3, _points, _vector$b, _box$4, _v0$3, _v1$7, _v2$4, _f0, _f1, _f2, _center, _extents, _triangleNormal, _testAxis, _box$3, _v1$6, _v2$3, Sphere, _vector$a, _segCenter, _segDir, _diff, _edge1, _edge2, _normal$1, Ray, Matrix4, _v1$5, _m1$4, _zero, _one, _x, _y, _z, _matrix$2, _quaternion$3, Euler, Layers, _object3DId, _v1$4, _q1, _m1$3, _target, _position$3, _scale$2, _quaternion$2, _xAxis, _yAxis, _zAxis, _addedEvent, _removedEvent, _childaddedEvent, _childremovedEvent, Object3D, _v0$2, _v1$3, _v2$2, _v3$2, _vab, _vac, _vbc, _vap, _vbp, _vcp, _v40, _v41, _v42, Triangle, _colorKeywords, _hslA, _hslB, Color, _color, _materialId, Material, MeshBasicMaterial, _vector$9, _vector2$1, BufferAttribute, Uint16BufferAttribute, Uint32BufferAttribute, Float32BufferAttribute, _id$2, _m1$2, _obj, _offset, _box$2, _boxMorphTargets, _vector$8, BufferGeometry, _inverseMatrix$3, _ray$3, _sphere$6, _sphereHitAt, _vA$1, _vB$1, _vC$1, _tempA, _morphA, _intersectionPoint, _intersectionPointWorld, Mesh, BoxGeometry, UniformsUtils, default_vertex, default_fragment, ShaderMaterial, Camera, _v3$1, _minTarget, _maxTarget, PerspectiveCamera, fov, aspect, CubeCamera, CubeTexture, WebGLCubeRenderTarget, _vector1, _vector2, _normalMatrix, Plane, _sphere$5, _vector$7, Frustum, PlaneGeometry, alphahash_fragment, alphahash_pars_fragment, alphamap_fragment, alphamap_pars_fragment, alphatest_fragment, alphatest_pars_fragment, aomap_fragment, aomap_pars_fragment, batching_pars_vertex, batching_vertex, begin_vertex, beginnormal_vertex, bsdfs, iridescence_fragment, bumpmap_pars_fragment, clipping_planes_fragment, clipping_planes_pars_fragment, clipping_planes_pars_vertex, clipping_planes_vertex, color_fragment, color_pars_fragment, color_pars_vertex, color_vertex, common, cube_uv_reflection_fragment, defaultnormal_vertex, displacementmap_pars_vertex, displacementmap_vertex, emissivemap_fragment, emissivemap_pars_fragment, colorspace_fragment, colorspace_pars_fragment, envmap_fragment, envmap_common_pars_fragment, envmap_pars_fragment, envmap_pars_vertex, envmap_vertex, fog_vertex, fog_pars_vertex, fog_fragment, fog_pars_fragment, gradientmap_pars_fragment, lightmap_pars_fragment, lights_lambert_fragment, lights_lambert_pars_fragment, lights_pars_begin, envmap_physical_pars_fragment, lights_toon_fragment, lights_toon_pars_fragment, lights_phong_fragment, lights_phong_pars_fragment, lights_physical_fragment, lights_physical_pars_fragment, lights_fragment_begin, lights_fragment_maps, lights_fragment_end, logdepthbuf_fragment, logdepthbuf_pars_fragment, logdepthbuf_pars_vertex, logdepthbuf_vertex, map_fragment, map_pars_fragment, map_particle_fragment, map_particle_pars_fragment, metalnessmap_fragment, metalnessmap_pars_fragment, morphinstance_vertex, morphcolor_vertex, morphnormal_vertex, morphtarget_pars_vertex, morphtarget_vertex, normal_fragment_begin, normal_fragment_maps, normal_pars_fragment, normal_pars_vertex, normal_vertex, normalmap_pars_fragment, clearcoat_normal_fragment_begin, clearcoat_normal_fragment_maps, clearcoat_pars_fragment, iridescence_pars_fragment, opaque_fragment, packing, premultiplied_alpha_fragment, project_vertex, dithering_fragment, dithering_pars_fragment, roughnessmap_fragment, roughnessmap_pars_fragment, shadowmap_pars_fragment, shadowmap_pars_vertex, shadowmap_vertex, shadowmask_pars_fragment, skinbase_vertex, skinning_pars_vertex, skinning_vertex, skinnormal_vertex, specularmap_fragment, specularmap_pars_fragment, tonemapping_fragment, tonemapping_pars_fragment, transmission_fragment, transmission_pars_fragment, uv_pars_fragment, uv_pars_vertex, uv_vertex, worldpos_vertex, vertex$h, fragment$h, vertex$g, fragment$g, vertex$f, fragment$f, vertex$e, fragment$e, vertex$d, fragment$d, vertex$c, fragment$c, vertex$b, fragment$b, vertex$a, fragment$a, vertex$9, fragment$9, vertex$8, fragment$8, vertex$7, fragment$7, vertex$6, fragment$6, vertex$5, fragment$5, vertex$4, fragment$4, vertex$3, fragment$3, vertex$2, fragment$2, vertex$1, fragment$1, ShaderChunk, UniformsLib, ShaderLib, _rgb, _e1$1, _m1$1, OrthographicCamera, LOD_MIN, EXTRA_LOD_SIGMA, MAX_SAMPLES, _flatCamera, _clearColor, _oldTarget, _oldActiveCubeFace, _oldActiveMipmapLevel, _oldXrEnabled, PHI, INV_PHI, _axisDirections, PMREMGenerator, DepthTexture, emptyTexture, emptyShadowTexture, emptyArrayTexture, empty3dTexture, emptyCubeTexture, arrayCacheF32, arrayCacheI32, mat4array, mat3array, mat2array, SingleUniform, PureArrayUniform, StructuredUniform, RePathPart, WebGLUniforms, COMPLETION_STATUS_KHR, programIdCount, _m0, _v0$1, includePattern, shaderChunkMap, unrollLoopPattern, _id$1, WebGLShaderCache, WebGLShaderStage, nextVersion, MeshDepthMaterial, MeshDistanceMaterial, vertex, fragment, reversedFuncs, ArrayCamera, Group, _moveEvent, WebXRController, _occlusion_vertex, _occlusion_fragment, WebXRDepthSensing, WebXRManager, _e1, _m1, WebGLRenderer, Fog, Scene, DataTexture, InstancedBufferAttribute, _instanceLocalMatrix, _instanceWorldMatrix, _instanceIntersects, _box3, _identity, _mesh$1, _sphere$3, InstancedMesh, CanvasTexture, CylinderGeometry, ConeGeometry, SphereGeometry, MeshToonMaterial, Interpolant, CubicInterpolant, LinearInterpolant, DiscreteInterpolant, KeyframeTrack, BooleanKeyframeTrack, ColorKeyframeTrack, NumberKeyframeTrack, QuaternionLinearInterpolant, QuaternionKeyframeTrack, StringKeyframeTrack, VectorKeyframeTrack, LoadingManager, DefaultLoadingManager, Loader, Light, HemisphereLight, _projScreenMatrix$1, _lightPositionWorld$1, _lookTarget$1, LightShadow, DirectionalLightShadow, DirectionalLight, AmbientLight, _RESERVED_CHARS_RE, _reservedRe, _wordChar, _wordCharOrDot, _directoryRe, _nodeRe, _objectRe, _propertyRe, _trackRe, _supportedObjectNames, Composite, PropertyBinding, _controlInterpolantsResultBuffer, _matrix, Raycaster;
+  var REVISION, CullFaceNone, CullFaceBack, CullFaceFront, PCFShadowMap, PCFSoftShadowMap, VSMShadowMap, FrontSide, BackSide, DoubleSide, NoBlending, NormalBlending, AdditiveBlending, SubtractiveBlending, MultiplyBlending, CustomBlending, AddEquation, SubtractEquation, ReverseSubtractEquation, MinEquation, MaxEquation, ZeroFactor, OneFactor, SrcColorFactor, OneMinusSrcColorFactor, SrcAlphaFactor, OneMinusSrcAlphaFactor, DstAlphaFactor, OneMinusDstAlphaFactor, DstColorFactor, OneMinusDstColorFactor, SrcAlphaSaturateFactor, ConstantColorFactor, OneMinusConstantColorFactor, ConstantAlphaFactor, OneMinusConstantAlphaFactor, NeverDepth, AlwaysDepth, LessDepth, LessEqualDepth, EqualDepth, GreaterEqualDepth, GreaterDepth, NotEqualDepth, MultiplyOperation, MixOperation, AddOperation, NoToneMapping, LinearToneMapping, ReinhardToneMapping, CineonToneMapping, ACESFilmicToneMapping, CustomToneMapping, AgXToneMapping, NeutralToneMapping, UVMapping, CubeReflectionMapping, CubeRefractionMapping, EquirectangularReflectionMapping, EquirectangularRefractionMapping, CubeUVReflectionMapping, RepeatWrapping, ClampToEdgeWrapping, MirroredRepeatWrapping, NearestFilter, NearestMipmapNearestFilter, NearestMipmapLinearFilter, LinearFilter, LinearMipmapNearestFilter, LinearMipmapLinearFilter, UnsignedByteType, ByteType, ShortType, UnsignedShortType, IntType, UnsignedIntType, FloatType, HalfFloatType, UnsignedShort4444Type, UnsignedShort5551Type, UnsignedInt248Type, UnsignedInt5999Type, AlphaFormat, RGBFormat, RGBAFormat, LuminanceFormat, LuminanceAlphaFormat, DepthFormat, DepthStencilFormat, RedFormat, RedIntegerFormat, RGFormat, RGIntegerFormat, RGBAIntegerFormat, RGB_S3TC_DXT1_Format, RGBA_S3TC_DXT1_Format, RGBA_S3TC_DXT3_Format, RGBA_S3TC_DXT5_Format, RGB_PVRTC_4BPPV1_Format, RGB_PVRTC_2BPPV1_Format, RGBA_PVRTC_4BPPV1_Format, RGBA_PVRTC_2BPPV1_Format, RGB_ETC1_Format, RGB_ETC2_Format, RGBA_ETC2_EAC_Format, RGBA_ASTC_4x4_Format, RGBA_ASTC_5x4_Format, RGBA_ASTC_5x5_Format, RGBA_ASTC_6x5_Format, RGBA_ASTC_6x6_Format, RGBA_ASTC_8x5_Format, RGBA_ASTC_8x6_Format, RGBA_ASTC_8x8_Format, RGBA_ASTC_10x5_Format, RGBA_ASTC_10x6_Format, RGBA_ASTC_10x8_Format, RGBA_ASTC_10x10_Format, RGBA_ASTC_12x10_Format, RGBA_ASTC_12x12_Format, RGBA_BPTC_Format, RGB_BPTC_SIGNED_Format, RGB_BPTC_UNSIGNED_Format, RED_RGTC1_Format, SIGNED_RED_RGTC1_Format, RED_GREEN_RGTC2_Format, SIGNED_RED_GREEN_RGTC2_Format, InterpolateDiscrete, InterpolateLinear, InterpolateSmooth, ZeroCurvatureEnding, ZeroSlopeEnding, WrapAroundEnding, BasicDepthPacking, RGBADepthPacking, TangentSpaceNormalMap, ObjectSpaceNormalMap, NoColorSpace, SRGBColorSpace, LinearSRGBColorSpace, LinearTransfer, SRGBTransfer, KeepStencilOp, AlwaysStencilFunc, NeverCompare, LessCompare, EqualCompare, LessEqualCompare, GreaterCompare, NotEqualCompare, GreaterEqualCompare, AlwaysCompare, StaticDrawUsage, GLSL3, WebGLCoordinateSystem, WebGPUCoordinateSystem, EventDispatcher, _lut, _seed, DEG2RAD, RAD2DEG, MathUtils, Vector2, Matrix3, _m3, _cache, ColorManagement, REC709_PRIMARIES, REC709_LUMINANCE_COEFFICIENTS, D65, LINEAR_REC709_TO_XYZ, XYZ_TO_LINEAR_REC709, _canvas, ImageUtils, _sourceId, Source, _textureId, Texture, Vector4, RenderTarget, WebGLRenderTarget, DataArrayTexture, Data3DTexture, Quaternion, Vector3, _vector$c, _quaternion$4, Box3, _points, _vector$b, _box$4, _v0$3, _v1$7, _v2$4, _f0, _f1, _f2, _center, _extents, _triangleNormal, _testAxis, _box$3, _v1$6, _v2$3, Sphere, _vector$a, _segCenter, _segDir, _diff, _edge1, _edge2, _normal$1, Ray, Matrix4, _v1$5, _m1$4, _zero, _one, _x, _y, _z, _matrix$2, _quaternion$3, Euler, Layers, _object3DId, _v1$4, _q1, _m1$3, _target, _position$3, _scale$2, _quaternion$2, _xAxis, _yAxis, _zAxis, _addedEvent, _removedEvent, _childaddedEvent, _childremovedEvent, Object3D, _v0$2, _v1$3, _v2$2, _v3$2, _vab, _vac, _vbc, _vap, _vbp, _vcp, _v40, _v41, _v42, Triangle, _colorKeywords, _hslA, _hslB, Color, _color, _materialId, Material, MeshBasicMaterial, _vector$9, _vector2$1, BufferAttribute, Uint16BufferAttribute, Uint32BufferAttribute, Float32BufferAttribute, _id$2, _m1$2, _obj, _offset, _box$2, _boxMorphTargets, _vector$8, BufferGeometry, _inverseMatrix$3, _ray$3, _sphere$6, _sphereHitAt, _vA$1, _vB$1, _vC$1, _tempA, _morphA, _intersectionPoint, _intersectionPointWorld, Mesh, BoxGeometry, UniformsUtils, default_vertex, default_fragment, ShaderMaterial, Camera, _v3$1, _minTarget, _maxTarget, PerspectiveCamera, fov, aspect, CubeCamera, CubeTexture, WebGLCubeRenderTarget, _vector1, _vector2, _normalMatrix, Plane, _sphere$5, _vector$7, Frustum, PlaneGeometry, alphahash_fragment, alphahash_pars_fragment, alphamap_fragment, alphamap_pars_fragment, alphatest_fragment, alphatest_pars_fragment, aomap_fragment, aomap_pars_fragment, batching_pars_vertex, batching_vertex, begin_vertex, beginnormal_vertex, bsdfs, iridescence_fragment, bumpmap_pars_fragment, clipping_planes_fragment, clipping_planes_pars_fragment, clipping_planes_pars_vertex, clipping_planes_vertex, color_fragment, color_pars_fragment, color_pars_vertex, color_vertex, common, cube_uv_reflection_fragment, defaultnormal_vertex, displacementmap_pars_vertex, displacementmap_vertex, emissivemap_fragment, emissivemap_pars_fragment, colorspace_fragment, colorspace_pars_fragment, envmap_fragment, envmap_common_pars_fragment, envmap_pars_fragment, envmap_pars_vertex, envmap_vertex, fog_vertex, fog_pars_vertex, fog_fragment, fog_pars_fragment, gradientmap_pars_fragment, lightmap_pars_fragment, lights_lambert_fragment, lights_lambert_pars_fragment, lights_pars_begin, envmap_physical_pars_fragment, lights_toon_fragment, lights_toon_pars_fragment, lights_phong_fragment, lights_phong_pars_fragment, lights_physical_fragment, lights_physical_pars_fragment, lights_fragment_begin, lights_fragment_maps, lights_fragment_end, logdepthbuf_fragment, logdepthbuf_pars_fragment, logdepthbuf_pars_vertex, logdepthbuf_vertex, map_fragment, map_pars_fragment, map_particle_fragment, map_particle_pars_fragment, metalnessmap_fragment, metalnessmap_pars_fragment, morphinstance_vertex, morphcolor_vertex, morphnormal_vertex, morphtarget_pars_vertex, morphtarget_vertex, normal_fragment_begin, normal_fragment_maps, normal_pars_fragment, normal_pars_vertex, normal_vertex, normalmap_pars_fragment, clearcoat_normal_fragment_begin, clearcoat_normal_fragment_maps, clearcoat_pars_fragment, iridescence_pars_fragment, opaque_fragment, packing, premultiplied_alpha_fragment, project_vertex, dithering_fragment, dithering_pars_fragment, roughnessmap_fragment, roughnessmap_pars_fragment, shadowmap_pars_fragment, shadowmap_pars_vertex, shadowmap_vertex, shadowmask_pars_fragment, skinbase_vertex, skinning_pars_vertex, skinning_vertex, skinnormal_vertex, specularmap_fragment, specularmap_pars_fragment, tonemapping_fragment, tonemapping_pars_fragment, transmission_fragment, transmission_pars_fragment, uv_pars_fragment, uv_pars_vertex, uv_vertex, worldpos_vertex, vertex$h, fragment$h, vertex$g, fragment$g, vertex$f, fragment$f, vertex$e, fragment$e, vertex$d, fragment$d, vertex$c, fragment$c, vertex$b, fragment$b, vertex$a, fragment$a, vertex$9, fragment$9, vertex$8, fragment$8, vertex$7, fragment$7, vertex$6, fragment$6, vertex$5, fragment$5, vertex$4, fragment$4, vertex$3, fragment$3, vertex$2, fragment$2, vertex$1, fragment$1, ShaderChunk, UniformsLib, ShaderLib, _rgb, _e1$1, _m1$1, OrthographicCamera, LOD_MIN, EXTRA_LOD_SIGMA, MAX_SAMPLES, _flatCamera, _clearColor, _oldTarget, _oldActiveCubeFace, _oldActiveMipmapLevel, _oldXrEnabled, PHI, INV_PHI, _axisDirections, PMREMGenerator, DepthTexture, emptyTexture, emptyShadowTexture, emptyArrayTexture, empty3dTexture, emptyCubeTexture, arrayCacheF32, arrayCacheI32, mat4array, mat3array, mat2array, SingleUniform, PureArrayUniform, StructuredUniform, RePathPart, WebGLUniforms, COMPLETION_STATUS_KHR, programIdCount, _m0, _v0$1, includePattern, shaderChunkMap, unrollLoopPattern, _id$1, WebGLShaderCache, WebGLShaderStage, nextVersion, MeshDepthMaterial, MeshDistanceMaterial, vertex, fragment, reversedFuncs, ArrayCamera, Group, _moveEvent, WebXRController, _occlusion_vertex, _occlusion_fragment, WebXRDepthSensing, WebXRManager, _e1, _m1, WebGLRenderer, Fog, Scene, DataTexture, InstancedBufferAttribute, _instanceLocalMatrix, _instanceWorldMatrix, _instanceIntersects, _box3, _identity, _mesh$1, _sphere$3, InstancedMesh, CanvasTexture, Curve, EllipseCurve, ArcCurve, tmp, px, py, pz, CatmullRomCurve3, CubicBezierCurve, CubicBezierCurve3, LineCurve, LineCurve3, QuadraticBezierCurve, QuadraticBezierCurve3, SplineCurve, Curves, CurvePath, Path, LatheGeometry, CapsuleGeometry, CylinderGeometry, ConeGeometry, SphereGeometry, MeshToonMaterial, Interpolant, CubicInterpolant, LinearInterpolant, DiscreteInterpolant, KeyframeTrack, BooleanKeyframeTrack, ColorKeyframeTrack, NumberKeyframeTrack, QuaternionLinearInterpolant, QuaternionKeyframeTrack, StringKeyframeTrack, VectorKeyframeTrack, LoadingManager, DefaultLoadingManager, Loader, Light, HemisphereLight, _projScreenMatrix$1, _lightPositionWorld$1, _lookTarget$1, LightShadow, DirectionalLightShadow, DirectionalLight, AmbientLight, _RESERVED_CHARS_RE, _reservedRe, _wordChar, _wordCharOrDot, _directoryRe, _nodeRe, _objectRe, _propertyRe, _trackRe, _supportedObjectNames, Composite, PropertyBinding, _controlInterpolantsResultBuffer, _matrix, Raycaster;
   var init_three_module = __esm({
     "node_modules/three/build/three.module.js"() {
       REVISION = "170";
@@ -7911,17 +7986,17 @@ window.LOWTIDE_SHARE = true;
           return this;
         }
         transpose() {
-          let tmp;
+          let tmp2;
           const m = this.elements;
-          tmp = m[1];
+          tmp2 = m[1];
           m[1] = m[3];
-          m[3] = tmp;
-          tmp = m[2];
+          m[3] = tmp2;
+          tmp2 = m[2];
           m[2] = m[6];
-          m[6] = tmp;
-          tmp = m[5];
+          m[6] = tmp2;
+          tmp2 = m[5];
           m[5] = m[7];
-          m[7] = tmp;
+          m[7] = tmp2;
           return this;
         }
         getNormalMatrix(matrix4) {
@@ -10790,25 +10865,25 @@ window.LOWTIDE_SHARE = true;
         }
         transpose() {
           const te = this.elements;
-          let tmp;
-          tmp = te[1];
+          let tmp2;
+          tmp2 = te[1];
           te[1] = te[4];
-          te[4] = tmp;
-          tmp = te[2];
+          te[4] = tmp2;
+          tmp2 = te[2];
           te[2] = te[8];
-          te[8] = tmp;
-          tmp = te[6];
+          te[8] = tmp2;
+          tmp2 = te[6];
           te[6] = te[9];
-          te[9] = tmp;
-          tmp = te[3];
+          te[9] = tmp2;
+          tmp2 = te[3];
           te[3] = te[12];
-          te[12] = tmp;
-          tmp = te[7];
+          te[12] = tmp2;
+          tmp2 = te[7];
           te[7] = te[13];
-          te[13] = tmp;
-          tmp = te[11];
+          te[13] = tmp2;
+          tmp2 = te[11];
           te[11] = te[14];
-          te[14] = tmp;
+          te[14] = tmp2;
           return this;
         }
         setPosition(x, y, z) {
@@ -13567,18 +13642,18 @@ window.LOWTIDE_SHARE = true;
               );
             }
           }
-          const tmp = new Vector3(), tmp2 = new Vector3();
+          const tmp2 = new Vector3(), tmp22 = new Vector3();
           const n = new Vector3(), n2 = new Vector3();
           function handleVertex(v) {
             n.fromBufferAttribute(normalAttribute, v);
             n2.copy(n);
             const t = tan1[v];
-            tmp.copy(t);
-            tmp.sub(n.multiplyScalar(n.dot(t))).normalize();
-            tmp2.crossVectors(n2, t);
-            const test = tmp2.dot(tan2[v]);
+            tmp2.copy(t);
+            tmp2.sub(n.multiplyScalar(n.dot(t))).normalize();
+            tmp22.crossVectors(n2, t);
+            const test = tmp22.dot(tan2[v]);
             const w = test < 0 ? -1 : 1;
-            tangentAttribute.setXYZW(v, tmp.x, tmp.y, tmp.z, w);
+            tangentAttribute.setXYZW(v, tmp2.x, tmp2.y, tmp2.z, w);
           }
           for (let i = 0, il = groups.length; i < il; ++i) {
             const group = groups[i];
@@ -18717,6 +18792,1079 @@ void main() {
           this.needsUpdate = true;
         }
       };
+      Curve = class {
+        constructor() {
+          this.type = "Curve";
+          this.arcLengthDivisions = 200;
+        }
+        // Virtual base class method to overwrite and implement in subclasses
+        //	- t [0 .. 1]
+        getPoint() {
+          console.warn("THREE.Curve: .getPoint() not implemented.");
+          return null;
+        }
+        // Get point at relative position in curve according to arc length
+        // - u [0 .. 1]
+        getPointAt(u, optionalTarget) {
+          const t = this.getUtoTmapping(u);
+          return this.getPoint(t, optionalTarget);
+        }
+        // Get sequence of points using getPoint( t )
+        getPoints(divisions = 5) {
+          const points = [];
+          for (let d = 0; d <= divisions; d++) {
+            points.push(this.getPoint(d / divisions));
+          }
+          return points;
+        }
+        // Get sequence of points using getPointAt( u )
+        getSpacedPoints(divisions = 5) {
+          const points = [];
+          for (let d = 0; d <= divisions; d++) {
+            points.push(this.getPointAt(d / divisions));
+          }
+          return points;
+        }
+        // Get total curve arc length
+        getLength() {
+          const lengths = this.getLengths();
+          return lengths[lengths.length - 1];
+        }
+        // Get list of cumulative segment lengths
+        getLengths(divisions = this.arcLengthDivisions) {
+          if (this.cacheArcLengths && this.cacheArcLengths.length === divisions + 1 && !this.needsUpdate) {
+            return this.cacheArcLengths;
+          }
+          this.needsUpdate = false;
+          const cache = [];
+          let current, last = this.getPoint(0);
+          let sum = 0;
+          cache.push(0);
+          for (let p = 1; p <= divisions; p++) {
+            current = this.getPoint(p / divisions);
+            sum += current.distanceTo(last);
+            cache.push(sum);
+            last = current;
+          }
+          this.cacheArcLengths = cache;
+          return cache;
+        }
+        updateArcLengths() {
+          this.needsUpdate = true;
+          this.getLengths();
+        }
+        // Given u ( 0 .. 1 ), get a t to find p. This gives you points which are equidistant
+        getUtoTmapping(u, distance) {
+          const arcLengths = this.getLengths();
+          let i = 0;
+          const il = arcLengths.length;
+          let targetArcLength;
+          if (distance) {
+            targetArcLength = distance;
+          } else {
+            targetArcLength = u * arcLengths[il - 1];
+          }
+          let low = 0, high = il - 1, comparison;
+          while (low <= high) {
+            i = Math.floor(low + (high - low) / 2);
+            comparison = arcLengths[i] - targetArcLength;
+            if (comparison < 0) {
+              low = i + 1;
+            } else if (comparison > 0) {
+              high = i - 1;
+            } else {
+              high = i;
+              break;
+            }
+          }
+          i = high;
+          if (arcLengths[i] === targetArcLength) {
+            return i / (il - 1);
+          }
+          const lengthBefore = arcLengths[i];
+          const lengthAfter = arcLengths[i + 1];
+          const segmentLength = lengthAfter - lengthBefore;
+          const segmentFraction = (targetArcLength - lengthBefore) / segmentLength;
+          const t = (i + segmentFraction) / (il - 1);
+          return t;
+        }
+        // Returns a unit vector tangent at t
+        // In case any sub curve does not implement its tangent derivation,
+        // 2 points a small delta apart will be used to find its gradient
+        // which seems to give a reasonable approximation
+        getTangent(t, optionalTarget) {
+          const delta = 1e-4;
+          let t1 = t - delta;
+          let t2 = t + delta;
+          if (t1 < 0) t1 = 0;
+          if (t2 > 1) t2 = 1;
+          const pt1 = this.getPoint(t1);
+          const pt2 = this.getPoint(t2);
+          const tangent = optionalTarget || (pt1.isVector2 ? new Vector2() : new Vector3());
+          tangent.copy(pt2).sub(pt1).normalize();
+          return tangent;
+        }
+        getTangentAt(u, optionalTarget) {
+          const t = this.getUtoTmapping(u);
+          return this.getTangent(t, optionalTarget);
+        }
+        computeFrenetFrames(segments, closed) {
+          const normal = new Vector3();
+          const tangents = [];
+          const normals = [];
+          const binormals = [];
+          const vec = new Vector3();
+          const mat = new Matrix4();
+          for (let i = 0; i <= segments; i++) {
+            const u = i / segments;
+            tangents[i] = this.getTangentAt(u, new Vector3());
+          }
+          normals[0] = new Vector3();
+          binormals[0] = new Vector3();
+          let min = Number.MAX_VALUE;
+          const tx = Math.abs(tangents[0].x);
+          const ty = Math.abs(tangents[0].y);
+          const tz = Math.abs(tangents[0].z);
+          if (tx <= min) {
+            min = tx;
+            normal.set(1, 0, 0);
+          }
+          if (ty <= min) {
+            min = ty;
+            normal.set(0, 1, 0);
+          }
+          if (tz <= min) {
+            normal.set(0, 0, 1);
+          }
+          vec.crossVectors(tangents[0], normal).normalize();
+          normals[0].crossVectors(tangents[0], vec);
+          binormals[0].crossVectors(tangents[0], normals[0]);
+          for (let i = 1; i <= segments; i++) {
+            normals[i] = normals[i - 1].clone();
+            binormals[i] = binormals[i - 1].clone();
+            vec.crossVectors(tangents[i - 1], tangents[i]);
+            if (vec.length() > Number.EPSILON) {
+              vec.normalize();
+              const theta = Math.acos(clamp(tangents[i - 1].dot(tangents[i]), -1, 1));
+              normals[i].applyMatrix4(mat.makeRotationAxis(vec, theta));
+            }
+            binormals[i].crossVectors(tangents[i], normals[i]);
+          }
+          if (closed === true) {
+            let theta = Math.acos(clamp(normals[0].dot(normals[segments]), -1, 1));
+            theta /= segments;
+            if (tangents[0].dot(vec.crossVectors(normals[0], normals[segments])) > 0) {
+              theta = -theta;
+            }
+            for (let i = 1; i <= segments; i++) {
+              normals[i].applyMatrix4(mat.makeRotationAxis(tangents[i], theta * i));
+              binormals[i].crossVectors(tangents[i], normals[i]);
+            }
+          }
+          return {
+            tangents,
+            normals,
+            binormals
+          };
+        }
+        clone() {
+          return new this.constructor().copy(this);
+        }
+        copy(source) {
+          this.arcLengthDivisions = source.arcLengthDivisions;
+          return this;
+        }
+        toJSON() {
+          const data = {
+            metadata: {
+              version: 4.6,
+              type: "Curve",
+              generator: "Curve.toJSON"
+            }
+          };
+          data.arcLengthDivisions = this.arcLengthDivisions;
+          data.type = this.type;
+          return data;
+        }
+        fromJSON(json) {
+          this.arcLengthDivisions = json.arcLengthDivisions;
+          return this;
+        }
+      };
+      EllipseCurve = class extends Curve {
+        constructor(aX = 0, aY = 0, xRadius = 1, yRadius = 1, aStartAngle = 0, aEndAngle = Math.PI * 2, aClockwise = false, aRotation = 0) {
+          super();
+          this.isEllipseCurve = true;
+          this.type = "EllipseCurve";
+          this.aX = aX;
+          this.aY = aY;
+          this.xRadius = xRadius;
+          this.yRadius = yRadius;
+          this.aStartAngle = aStartAngle;
+          this.aEndAngle = aEndAngle;
+          this.aClockwise = aClockwise;
+          this.aRotation = aRotation;
+        }
+        getPoint(t, optionalTarget = new Vector2()) {
+          const point = optionalTarget;
+          const twoPi = Math.PI * 2;
+          let deltaAngle = this.aEndAngle - this.aStartAngle;
+          const samePoints = Math.abs(deltaAngle) < Number.EPSILON;
+          while (deltaAngle < 0) deltaAngle += twoPi;
+          while (deltaAngle > twoPi) deltaAngle -= twoPi;
+          if (deltaAngle < Number.EPSILON) {
+            if (samePoints) {
+              deltaAngle = 0;
+            } else {
+              deltaAngle = twoPi;
+            }
+          }
+          if (this.aClockwise === true && !samePoints) {
+            if (deltaAngle === twoPi) {
+              deltaAngle = -twoPi;
+            } else {
+              deltaAngle = deltaAngle - twoPi;
+            }
+          }
+          const angle = this.aStartAngle + t * deltaAngle;
+          let x = this.aX + this.xRadius * Math.cos(angle);
+          let y = this.aY + this.yRadius * Math.sin(angle);
+          if (this.aRotation !== 0) {
+            const cos = Math.cos(this.aRotation);
+            const sin = Math.sin(this.aRotation);
+            const tx = x - this.aX;
+            const ty = y - this.aY;
+            x = tx * cos - ty * sin + this.aX;
+            y = tx * sin + ty * cos + this.aY;
+          }
+          return point.set(x, y);
+        }
+        copy(source) {
+          super.copy(source);
+          this.aX = source.aX;
+          this.aY = source.aY;
+          this.xRadius = source.xRadius;
+          this.yRadius = source.yRadius;
+          this.aStartAngle = source.aStartAngle;
+          this.aEndAngle = source.aEndAngle;
+          this.aClockwise = source.aClockwise;
+          this.aRotation = source.aRotation;
+          return this;
+        }
+        toJSON() {
+          const data = super.toJSON();
+          data.aX = this.aX;
+          data.aY = this.aY;
+          data.xRadius = this.xRadius;
+          data.yRadius = this.yRadius;
+          data.aStartAngle = this.aStartAngle;
+          data.aEndAngle = this.aEndAngle;
+          data.aClockwise = this.aClockwise;
+          data.aRotation = this.aRotation;
+          return data;
+        }
+        fromJSON(json) {
+          super.fromJSON(json);
+          this.aX = json.aX;
+          this.aY = json.aY;
+          this.xRadius = json.xRadius;
+          this.yRadius = json.yRadius;
+          this.aStartAngle = json.aStartAngle;
+          this.aEndAngle = json.aEndAngle;
+          this.aClockwise = json.aClockwise;
+          this.aRotation = json.aRotation;
+          return this;
+        }
+      };
+      ArcCurve = class extends EllipseCurve {
+        constructor(aX, aY, aRadius, aStartAngle, aEndAngle, aClockwise) {
+          super(aX, aY, aRadius, aRadius, aStartAngle, aEndAngle, aClockwise);
+          this.isArcCurve = true;
+          this.type = "ArcCurve";
+        }
+      };
+      tmp = /* @__PURE__ */ new Vector3();
+      px = /* @__PURE__ */ new CubicPoly();
+      py = /* @__PURE__ */ new CubicPoly();
+      pz = /* @__PURE__ */ new CubicPoly();
+      CatmullRomCurve3 = class extends Curve {
+        constructor(points = [], closed = false, curveType = "centripetal", tension = 0.5) {
+          super();
+          this.isCatmullRomCurve3 = true;
+          this.type = "CatmullRomCurve3";
+          this.points = points;
+          this.closed = closed;
+          this.curveType = curveType;
+          this.tension = tension;
+        }
+        getPoint(t, optionalTarget = new Vector3()) {
+          const point = optionalTarget;
+          const points = this.points;
+          const l = points.length;
+          const p = (l - (this.closed ? 0 : 1)) * t;
+          let intPoint = Math.floor(p);
+          let weight = p - intPoint;
+          if (this.closed) {
+            intPoint += intPoint > 0 ? 0 : (Math.floor(Math.abs(intPoint) / l) + 1) * l;
+          } else if (weight === 0 && intPoint === l - 1) {
+            intPoint = l - 2;
+            weight = 1;
+          }
+          let p0, p3;
+          if (this.closed || intPoint > 0) {
+            p0 = points[(intPoint - 1) % l];
+          } else {
+            tmp.subVectors(points[0], points[1]).add(points[0]);
+            p0 = tmp;
+          }
+          const p1 = points[intPoint % l];
+          const p2 = points[(intPoint + 1) % l];
+          if (this.closed || intPoint + 2 < l) {
+            p3 = points[(intPoint + 2) % l];
+          } else {
+            tmp.subVectors(points[l - 1], points[l - 2]).add(points[l - 1]);
+            p3 = tmp;
+          }
+          if (this.curveType === "centripetal" || this.curveType === "chordal") {
+            const pow = this.curveType === "chordal" ? 0.5 : 0.25;
+            let dt0 = Math.pow(p0.distanceToSquared(p1), pow);
+            let dt1 = Math.pow(p1.distanceToSquared(p2), pow);
+            let dt2 = Math.pow(p2.distanceToSquared(p3), pow);
+            if (dt1 < 1e-4) dt1 = 1;
+            if (dt0 < 1e-4) dt0 = dt1;
+            if (dt2 < 1e-4) dt2 = dt1;
+            px.initNonuniformCatmullRom(p0.x, p1.x, p2.x, p3.x, dt0, dt1, dt2);
+            py.initNonuniformCatmullRom(p0.y, p1.y, p2.y, p3.y, dt0, dt1, dt2);
+            pz.initNonuniformCatmullRom(p0.z, p1.z, p2.z, p3.z, dt0, dt1, dt2);
+          } else if (this.curveType === "catmullrom") {
+            px.initCatmullRom(p0.x, p1.x, p2.x, p3.x, this.tension);
+            py.initCatmullRom(p0.y, p1.y, p2.y, p3.y, this.tension);
+            pz.initCatmullRom(p0.z, p1.z, p2.z, p3.z, this.tension);
+          }
+          point.set(
+            px.calc(weight),
+            py.calc(weight),
+            pz.calc(weight)
+          );
+          return point;
+        }
+        copy(source) {
+          super.copy(source);
+          this.points = [];
+          for (let i = 0, l = source.points.length; i < l; i++) {
+            const point = source.points[i];
+            this.points.push(point.clone());
+          }
+          this.closed = source.closed;
+          this.curveType = source.curveType;
+          this.tension = source.tension;
+          return this;
+        }
+        toJSON() {
+          const data = super.toJSON();
+          data.points = [];
+          for (let i = 0, l = this.points.length; i < l; i++) {
+            const point = this.points[i];
+            data.points.push(point.toArray());
+          }
+          data.closed = this.closed;
+          data.curveType = this.curveType;
+          data.tension = this.tension;
+          return data;
+        }
+        fromJSON(json) {
+          super.fromJSON(json);
+          this.points = [];
+          for (let i = 0, l = json.points.length; i < l; i++) {
+            const point = json.points[i];
+            this.points.push(new Vector3().fromArray(point));
+          }
+          this.closed = json.closed;
+          this.curveType = json.curveType;
+          this.tension = json.tension;
+          return this;
+        }
+      };
+      CubicBezierCurve = class extends Curve {
+        constructor(v0 = new Vector2(), v1 = new Vector2(), v2 = new Vector2(), v3 = new Vector2()) {
+          super();
+          this.isCubicBezierCurve = true;
+          this.type = "CubicBezierCurve";
+          this.v0 = v0;
+          this.v1 = v1;
+          this.v2 = v2;
+          this.v3 = v3;
+        }
+        getPoint(t, optionalTarget = new Vector2()) {
+          const point = optionalTarget;
+          const v0 = this.v0, v1 = this.v1, v2 = this.v2, v3 = this.v3;
+          point.set(
+            CubicBezier(t, v0.x, v1.x, v2.x, v3.x),
+            CubicBezier(t, v0.y, v1.y, v2.y, v3.y)
+          );
+          return point;
+        }
+        copy(source) {
+          super.copy(source);
+          this.v0.copy(source.v0);
+          this.v1.copy(source.v1);
+          this.v2.copy(source.v2);
+          this.v3.copy(source.v3);
+          return this;
+        }
+        toJSON() {
+          const data = super.toJSON();
+          data.v0 = this.v0.toArray();
+          data.v1 = this.v1.toArray();
+          data.v2 = this.v2.toArray();
+          data.v3 = this.v3.toArray();
+          return data;
+        }
+        fromJSON(json) {
+          super.fromJSON(json);
+          this.v0.fromArray(json.v0);
+          this.v1.fromArray(json.v1);
+          this.v2.fromArray(json.v2);
+          this.v3.fromArray(json.v3);
+          return this;
+        }
+      };
+      CubicBezierCurve3 = class extends Curve {
+        constructor(v0 = new Vector3(), v1 = new Vector3(), v2 = new Vector3(), v3 = new Vector3()) {
+          super();
+          this.isCubicBezierCurve3 = true;
+          this.type = "CubicBezierCurve3";
+          this.v0 = v0;
+          this.v1 = v1;
+          this.v2 = v2;
+          this.v3 = v3;
+        }
+        getPoint(t, optionalTarget = new Vector3()) {
+          const point = optionalTarget;
+          const v0 = this.v0, v1 = this.v1, v2 = this.v2, v3 = this.v3;
+          point.set(
+            CubicBezier(t, v0.x, v1.x, v2.x, v3.x),
+            CubicBezier(t, v0.y, v1.y, v2.y, v3.y),
+            CubicBezier(t, v0.z, v1.z, v2.z, v3.z)
+          );
+          return point;
+        }
+        copy(source) {
+          super.copy(source);
+          this.v0.copy(source.v0);
+          this.v1.copy(source.v1);
+          this.v2.copy(source.v2);
+          this.v3.copy(source.v3);
+          return this;
+        }
+        toJSON() {
+          const data = super.toJSON();
+          data.v0 = this.v0.toArray();
+          data.v1 = this.v1.toArray();
+          data.v2 = this.v2.toArray();
+          data.v3 = this.v3.toArray();
+          return data;
+        }
+        fromJSON(json) {
+          super.fromJSON(json);
+          this.v0.fromArray(json.v0);
+          this.v1.fromArray(json.v1);
+          this.v2.fromArray(json.v2);
+          this.v3.fromArray(json.v3);
+          return this;
+        }
+      };
+      LineCurve = class extends Curve {
+        constructor(v1 = new Vector2(), v2 = new Vector2()) {
+          super();
+          this.isLineCurve = true;
+          this.type = "LineCurve";
+          this.v1 = v1;
+          this.v2 = v2;
+        }
+        getPoint(t, optionalTarget = new Vector2()) {
+          const point = optionalTarget;
+          if (t === 1) {
+            point.copy(this.v2);
+          } else {
+            point.copy(this.v2).sub(this.v1);
+            point.multiplyScalar(t).add(this.v1);
+          }
+          return point;
+        }
+        // Line curve is linear, so we can overwrite default getPointAt
+        getPointAt(u, optionalTarget) {
+          return this.getPoint(u, optionalTarget);
+        }
+        getTangent(t, optionalTarget = new Vector2()) {
+          return optionalTarget.subVectors(this.v2, this.v1).normalize();
+        }
+        getTangentAt(u, optionalTarget) {
+          return this.getTangent(u, optionalTarget);
+        }
+        copy(source) {
+          super.copy(source);
+          this.v1.copy(source.v1);
+          this.v2.copy(source.v2);
+          return this;
+        }
+        toJSON() {
+          const data = super.toJSON();
+          data.v1 = this.v1.toArray();
+          data.v2 = this.v2.toArray();
+          return data;
+        }
+        fromJSON(json) {
+          super.fromJSON(json);
+          this.v1.fromArray(json.v1);
+          this.v2.fromArray(json.v2);
+          return this;
+        }
+      };
+      LineCurve3 = class extends Curve {
+        constructor(v1 = new Vector3(), v2 = new Vector3()) {
+          super();
+          this.isLineCurve3 = true;
+          this.type = "LineCurve3";
+          this.v1 = v1;
+          this.v2 = v2;
+        }
+        getPoint(t, optionalTarget = new Vector3()) {
+          const point = optionalTarget;
+          if (t === 1) {
+            point.copy(this.v2);
+          } else {
+            point.copy(this.v2).sub(this.v1);
+            point.multiplyScalar(t).add(this.v1);
+          }
+          return point;
+        }
+        // Line curve is linear, so we can overwrite default getPointAt
+        getPointAt(u, optionalTarget) {
+          return this.getPoint(u, optionalTarget);
+        }
+        getTangent(t, optionalTarget = new Vector3()) {
+          return optionalTarget.subVectors(this.v2, this.v1).normalize();
+        }
+        getTangentAt(u, optionalTarget) {
+          return this.getTangent(u, optionalTarget);
+        }
+        copy(source) {
+          super.copy(source);
+          this.v1.copy(source.v1);
+          this.v2.copy(source.v2);
+          return this;
+        }
+        toJSON() {
+          const data = super.toJSON();
+          data.v1 = this.v1.toArray();
+          data.v2 = this.v2.toArray();
+          return data;
+        }
+        fromJSON(json) {
+          super.fromJSON(json);
+          this.v1.fromArray(json.v1);
+          this.v2.fromArray(json.v2);
+          return this;
+        }
+      };
+      QuadraticBezierCurve = class extends Curve {
+        constructor(v0 = new Vector2(), v1 = new Vector2(), v2 = new Vector2()) {
+          super();
+          this.isQuadraticBezierCurve = true;
+          this.type = "QuadraticBezierCurve";
+          this.v0 = v0;
+          this.v1 = v1;
+          this.v2 = v2;
+        }
+        getPoint(t, optionalTarget = new Vector2()) {
+          const point = optionalTarget;
+          const v0 = this.v0, v1 = this.v1, v2 = this.v2;
+          point.set(
+            QuadraticBezier(t, v0.x, v1.x, v2.x),
+            QuadraticBezier(t, v0.y, v1.y, v2.y)
+          );
+          return point;
+        }
+        copy(source) {
+          super.copy(source);
+          this.v0.copy(source.v0);
+          this.v1.copy(source.v1);
+          this.v2.copy(source.v2);
+          return this;
+        }
+        toJSON() {
+          const data = super.toJSON();
+          data.v0 = this.v0.toArray();
+          data.v1 = this.v1.toArray();
+          data.v2 = this.v2.toArray();
+          return data;
+        }
+        fromJSON(json) {
+          super.fromJSON(json);
+          this.v0.fromArray(json.v0);
+          this.v1.fromArray(json.v1);
+          this.v2.fromArray(json.v2);
+          return this;
+        }
+      };
+      QuadraticBezierCurve3 = class extends Curve {
+        constructor(v0 = new Vector3(), v1 = new Vector3(), v2 = new Vector3()) {
+          super();
+          this.isQuadraticBezierCurve3 = true;
+          this.type = "QuadraticBezierCurve3";
+          this.v0 = v0;
+          this.v1 = v1;
+          this.v2 = v2;
+        }
+        getPoint(t, optionalTarget = new Vector3()) {
+          const point = optionalTarget;
+          const v0 = this.v0, v1 = this.v1, v2 = this.v2;
+          point.set(
+            QuadraticBezier(t, v0.x, v1.x, v2.x),
+            QuadraticBezier(t, v0.y, v1.y, v2.y),
+            QuadraticBezier(t, v0.z, v1.z, v2.z)
+          );
+          return point;
+        }
+        copy(source) {
+          super.copy(source);
+          this.v0.copy(source.v0);
+          this.v1.copy(source.v1);
+          this.v2.copy(source.v2);
+          return this;
+        }
+        toJSON() {
+          const data = super.toJSON();
+          data.v0 = this.v0.toArray();
+          data.v1 = this.v1.toArray();
+          data.v2 = this.v2.toArray();
+          return data;
+        }
+        fromJSON(json) {
+          super.fromJSON(json);
+          this.v0.fromArray(json.v0);
+          this.v1.fromArray(json.v1);
+          this.v2.fromArray(json.v2);
+          return this;
+        }
+      };
+      SplineCurve = class extends Curve {
+        constructor(points = []) {
+          super();
+          this.isSplineCurve = true;
+          this.type = "SplineCurve";
+          this.points = points;
+        }
+        getPoint(t, optionalTarget = new Vector2()) {
+          const point = optionalTarget;
+          const points = this.points;
+          const p = (points.length - 1) * t;
+          const intPoint = Math.floor(p);
+          const weight = p - intPoint;
+          const p0 = points[intPoint === 0 ? intPoint : intPoint - 1];
+          const p1 = points[intPoint];
+          const p2 = points[intPoint > points.length - 2 ? points.length - 1 : intPoint + 1];
+          const p3 = points[intPoint > points.length - 3 ? points.length - 1 : intPoint + 2];
+          point.set(
+            CatmullRom(weight, p0.x, p1.x, p2.x, p3.x),
+            CatmullRom(weight, p0.y, p1.y, p2.y, p3.y)
+          );
+          return point;
+        }
+        copy(source) {
+          super.copy(source);
+          this.points = [];
+          for (let i = 0, l = source.points.length; i < l; i++) {
+            const point = source.points[i];
+            this.points.push(point.clone());
+          }
+          return this;
+        }
+        toJSON() {
+          const data = super.toJSON();
+          data.points = [];
+          for (let i = 0, l = this.points.length; i < l; i++) {
+            const point = this.points[i];
+            data.points.push(point.toArray());
+          }
+          return data;
+        }
+        fromJSON(json) {
+          super.fromJSON(json);
+          this.points = [];
+          for (let i = 0, l = json.points.length; i < l; i++) {
+            const point = json.points[i];
+            this.points.push(new Vector2().fromArray(point));
+          }
+          return this;
+        }
+      };
+      Curves = /* @__PURE__ */ Object.freeze({
+        __proto__: null,
+        ArcCurve,
+        CatmullRomCurve3,
+        CubicBezierCurve,
+        CubicBezierCurve3,
+        EllipseCurve,
+        LineCurve,
+        LineCurve3,
+        QuadraticBezierCurve,
+        QuadraticBezierCurve3,
+        SplineCurve
+      });
+      CurvePath = class extends Curve {
+        constructor() {
+          super();
+          this.type = "CurvePath";
+          this.curves = [];
+          this.autoClose = false;
+        }
+        add(curve) {
+          this.curves.push(curve);
+        }
+        closePath() {
+          const startPoint = this.curves[0].getPoint(0);
+          const endPoint = this.curves[this.curves.length - 1].getPoint(1);
+          if (!startPoint.equals(endPoint)) {
+            const lineType = startPoint.isVector2 === true ? "LineCurve" : "LineCurve3";
+            this.curves.push(new Curves[lineType](endPoint, startPoint));
+          }
+          return this;
+        }
+        // To get accurate point with reference to
+        // entire path distance at time t,
+        // following has to be done:
+        // 1. Length of each sub path have to be known
+        // 2. Locate and identify type of curve
+        // 3. Get t for the curve
+        // 4. Return curve.getPointAt(t')
+        getPoint(t, optionalTarget) {
+          const d = t * this.getLength();
+          const curveLengths = this.getCurveLengths();
+          let i = 0;
+          while (i < curveLengths.length) {
+            if (curveLengths[i] >= d) {
+              const diff = curveLengths[i] - d;
+              const curve = this.curves[i];
+              const segmentLength = curve.getLength();
+              const u = segmentLength === 0 ? 0 : 1 - diff / segmentLength;
+              return curve.getPointAt(u, optionalTarget);
+            }
+            i++;
+          }
+          return null;
+        }
+        // We cannot use the default THREE.Curve getPoint() with getLength() because in
+        // THREE.Curve, getLength() depends on getPoint() but in THREE.CurvePath
+        // getPoint() depends on getLength
+        getLength() {
+          const lens = this.getCurveLengths();
+          return lens[lens.length - 1];
+        }
+        // cacheLengths must be recalculated.
+        updateArcLengths() {
+          this.needsUpdate = true;
+          this.cacheLengths = null;
+          this.getCurveLengths();
+        }
+        // Compute lengths and cache them
+        // We cannot overwrite getLengths() because UtoT mapping uses it.
+        getCurveLengths() {
+          if (this.cacheLengths && this.cacheLengths.length === this.curves.length) {
+            return this.cacheLengths;
+          }
+          const lengths = [];
+          let sums = 0;
+          for (let i = 0, l = this.curves.length; i < l; i++) {
+            sums += this.curves[i].getLength();
+            lengths.push(sums);
+          }
+          this.cacheLengths = lengths;
+          return lengths;
+        }
+        getSpacedPoints(divisions = 40) {
+          const points = [];
+          for (let i = 0; i <= divisions; i++) {
+            points.push(this.getPoint(i / divisions));
+          }
+          if (this.autoClose) {
+            points.push(points[0]);
+          }
+          return points;
+        }
+        getPoints(divisions = 12) {
+          const points = [];
+          let last;
+          for (let i = 0, curves = this.curves; i < curves.length; i++) {
+            const curve = curves[i];
+            const resolution = curve.isEllipseCurve ? divisions * 2 : curve.isLineCurve || curve.isLineCurve3 ? 1 : curve.isSplineCurve ? divisions * curve.points.length : divisions;
+            const pts = curve.getPoints(resolution);
+            for (let j = 0; j < pts.length; j++) {
+              const point = pts[j];
+              if (last && last.equals(point)) continue;
+              points.push(point);
+              last = point;
+            }
+          }
+          if (this.autoClose && points.length > 1 && !points[points.length - 1].equals(points[0])) {
+            points.push(points[0]);
+          }
+          return points;
+        }
+        copy(source) {
+          super.copy(source);
+          this.curves = [];
+          for (let i = 0, l = source.curves.length; i < l; i++) {
+            const curve = source.curves[i];
+            this.curves.push(curve.clone());
+          }
+          this.autoClose = source.autoClose;
+          return this;
+        }
+        toJSON() {
+          const data = super.toJSON();
+          data.autoClose = this.autoClose;
+          data.curves = [];
+          for (let i = 0, l = this.curves.length; i < l; i++) {
+            const curve = this.curves[i];
+            data.curves.push(curve.toJSON());
+          }
+          return data;
+        }
+        fromJSON(json) {
+          super.fromJSON(json);
+          this.autoClose = json.autoClose;
+          this.curves = [];
+          for (let i = 0, l = json.curves.length; i < l; i++) {
+            const curve = json.curves[i];
+            this.curves.push(new Curves[curve.type]().fromJSON(curve));
+          }
+          return this;
+        }
+      };
+      Path = class extends CurvePath {
+        constructor(points) {
+          super();
+          this.type = "Path";
+          this.currentPoint = new Vector2();
+          if (points) {
+            this.setFromPoints(points);
+          }
+        }
+        setFromPoints(points) {
+          this.moveTo(points[0].x, points[0].y);
+          for (let i = 1, l = points.length; i < l; i++) {
+            this.lineTo(points[i].x, points[i].y);
+          }
+          return this;
+        }
+        moveTo(x, y) {
+          this.currentPoint.set(x, y);
+          return this;
+        }
+        lineTo(x, y) {
+          const curve = new LineCurve(this.currentPoint.clone(), new Vector2(x, y));
+          this.curves.push(curve);
+          this.currentPoint.set(x, y);
+          return this;
+        }
+        quadraticCurveTo(aCPx, aCPy, aX, aY) {
+          const curve = new QuadraticBezierCurve(
+            this.currentPoint.clone(),
+            new Vector2(aCPx, aCPy),
+            new Vector2(aX, aY)
+          );
+          this.curves.push(curve);
+          this.currentPoint.set(aX, aY);
+          return this;
+        }
+        bezierCurveTo(aCP1x, aCP1y, aCP2x, aCP2y, aX, aY) {
+          const curve = new CubicBezierCurve(
+            this.currentPoint.clone(),
+            new Vector2(aCP1x, aCP1y),
+            new Vector2(aCP2x, aCP2y),
+            new Vector2(aX, aY)
+          );
+          this.curves.push(curve);
+          this.currentPoint.set(aX, aY);
+          return this;
+        }
+        splineThru(pts) {
+          const npts = [this.currentPoint.clone()].concat(pts);
+          const curve = new SplineCurve(npts);
+          this.curves.push(curve);
+          this.currentPoint.copy(pts[pts.length - 1]);
+          return this;
+        }
+        arc(aX, aY, aRadius, aStartAngle, aEndAngle, aClockwise) {
+          const x0 = this.currentPoint.x;
+          const y0 = this.currentPoint.y;
+          this.absarc(
+            aX + x0,
+            aY + y0,
+            aRadius,
+            aStartAngle,
+            aEndAngle,
+            aClockwise
+          );
+          return this;
+        }
+        absarc(aX, aY, aRadius, aStartAngle, aEndAngle, aClockwise) {
+          this.absellipse(aX, aY, aRadius, aRadius, aStartAngle, aEndAngle, aClockwise);
+          return this;
+        }
+        ellipse(aX, aY, xRadius, yRadius, aStartAngle, aEndAngle, aClockwise, aRotation) {
+          const x0 = this.currentPoint.x;
+          const y0 = this.currentPoint.y;
+          this.absellipse(aX + x0, aY + y0, xRadius, yRadius, aStartAngle, aEndAngle, aClockwise, aRotation);
+          return this;
+        }
+        absellipse(aX, aY, xRadius, yRadius, aStartAngle, aEndAngle, aClockwise, aRotation) {
+          const curve = new EllipseCurve(aX, aY, xRadius, yRadius, aStartAngle, aEndAngle, aClockwise, aRotation);
+          if (this.curves.length > 0) {
+            const firstPoint = curve.getPoint(0);
+            if (!firstPoint.equals(this.currentPoint)) {
+              this.lineTo(firstPoint.x, firstPoint.y);
+            }
+          }
+          this.curves.push(curve);
+          const lastPoint = curve.getPoint(1);
+          this.currentPoint.copy(lastPoint);
+          return this;
+        }
+        copy(source) {
+          super.copy(source);
+          this.currentPoint.copy(source.currentPoint);
+          return this;
+        }
+        toJSON() {
+          const data = super.toJSON();
+          data.currentPoint = this.currentPoint.toArray();
+          return data;
+        }
+        fromJSON(json) {
+          super.fromJSON(json);
+          this.currentPoint.fromArray(json.currentPoint);
+          return this;
+        }
+      };
+      LatheGeometry = class _LatheGeometry extends BufferGeometry {
+        constructor(points = [new Vector2(0, -0.5), new Vector2(0.5, 0), new Vector2(0, 0.5)], segments = 12, phiStart = 0, phiLength = Math.PI * 2) {
+          super();
+          this.type = "LatheGeometry";
+          this.parameters = {
+            points,
+            segments,
+            phiStart,
+            phiLength
+          };
+          segments = Math.floor(segments);
+          phiLength = clamp(phiLength, 0, Math.PI * 2);
+          const indices = [];
+          const vertices = [];
+          const uvs = [];
+          const initNormals = [];
+          const normals = [];
+          const inverseSegments = 1 / segments;
+          const vertex2 = new Vector3();
+          const uv = new Vector2();
+          const normal = new Vector3();
+          const curNormal = new Vector3();
+          const prevNormal = new Vector3();
+          let dx = 0;
+          let dy = 0;
+          for (let j = 0; j <= points.length - 1; j++) {
+            switch (j) {
+              case 0:
+                dx = points[j + 1].x - points[j].x;
+                dy = points[j + 1].y - points[j].y;
+                normal.x = dy * 1;
+                normal.y = -dx;
+                normal.z = dy * 0;
+                prevNormal.copy(normal);
+                normal.normalize();
+                initNormals.push(normal.x, normal.y, normal.z);
+                break;
+              case points.length - 1:
+                initNormals.push(prevNormal.x, prevNormal.y, prevNormal.z);
+                break;
+              default:
+                dx = points[j + 1].x - points[j].x;
+                dy = points[j + 1].y - points[j].y;
+                normal.x = dy * 1;
+                normal.y = -dx;
+                normal.z = dy * 0;
+                curNormal.copy(normal);
+                normal.x += prevNormal.x;
+                normal.y += prevNormal.y;
+                normal.z += prevNormal.z;
+                normal.normalize();
+                initNormals.push(normal.x, normal.y, normal.z);
+                prevNormal.copy(curNormal);
+            }
+          }
+          for (let i = 0; i <= segments; i++) {
+            const phi = phiStart + i * inverseSegments * phiLength;
+            const sin = Math.sin(phi);
+            const cos = Math.cos(phi);
+            for (let j = 0; j <= points.length - 1; j++) {
+              vertex2.x = points[j].x * sin;
+              vertex2.y = points[j].y;
+              vertex2.z = points[j].x * cos;
+              vertices.push(vertex2.x, vertex2.y, vertex2.z);
+              uv.x = i / segments;
+              uv.y = j / (points.length - 1);
+              uvs.push(uv.x, uv.y);
+              const x = initNormals[3 * j + 0] * sin;
+              const y = initNormals[3 * j + 1];
+              const z = initNormals[3 * j + 0] * cos;
+              normals.push(x, y, z);
+            }
+          }
+          for (let i = 0; i < segments; i++) {
+            for (let j = 0; j < points.length - 1; j++) {
+              const base = j + i * points.length;
+              const a = base;
+              const b = base + points.length;
+              const c = base + points.length + 1;
+              const d = base + 1;
+              indices.push(a, b, d);
+              indices.push(c, d, b);
+            }
+          }
+          this.setIndex(indices);
+          this.setAttribute("position", new Float32BufferAttribute(vertices, 3));
+          this.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
+          this.setAttribute("normal", new Float32BufferAttribute(normals, 3));
+        }
+        copy(source) {
+          super.copy(source);
+          this.parameters = Object.assign({}, source.parameters);
+          return this;
+        }
+        static fromJSON(data) {
+          return new _LatheGeometry(data.points, data.segments, data.phiStart, data.phiLength);
+        }
+      };
+      CapsuleGeometry = class _CapsuleGeometry extends LatheGeometry {
+        constructor(radius = 1, length = 1, capSegments = 4, radialSegments = 8) {
+          const path = new Path();
+          path.absarc(0, -length / 2, radius, Math.PI * 1.5, 0);
+          path.absarc(0, length / 2, radius, 0, Math.PI * 0.5);
+          super(path.getPoints(capSegments), radialSegments);
+          this.type = "CapsuleGeometry";
+          this.parameters = {
+            radius,
+            length,
+            capSegments,
+            radialSegments
+          };
+        }
+        static fromJSON(data) {
+          return new _CapsuleGeometry(data.radius, data.length, data.capSegments, data.radialSegments);
+        }
+      };
       CylinderGeometry = class _CylinderGeometry extends BufferGeometry {
         constructor(radiusTop = 1, radiusBottom = 1, height = 1, radialSegments = 32, heightSegments = 1, openEnded = false, thetaStart = 0, thetaLength = Math.PI * 2) {
           super();
@@ -20227,7 +21375,11 @@ void main() {
         regen: 0,
         clock: 0,
         contracts: ["bramble", "mallard", "kingcab"],
-        contractCar: null
+        contractCar: null,
+        // Playtime stamp of the last Cut mugging. Far in the past so the first one can happen.
+        mugAt: -1e5,
+        pin: null,
+        mapOpen: false
       };
       body = {
         pos: new Vector3(-80, 0, 2),
@@ -20537,9 +21689,37 @@ void main() {
     return solid2;
   }
   function isWater(x, z) {
-    if (z < -32 && x > -100 && x < 175) return true;
-    if (x > 150 && z < 8 && z > -32) return true;
+    if (z < -34 && x > -130 && x < 210) return true;
+    if (x > 150 && x < 196 && z < 8 && z > -34) return true;
     return false;
+  }
+  function inRough(x, z) {
+    return x < -150 && x > BOUNDS.minX - 2 && z > 16 && z < 210;
+  }
+  function onRoad(x, z) {
+    for (const r of ROAD_SPANS) {
+      if (r.axis === "z") {
+        if (Math.abs(z - r.at) <= ROAD_HALF && x >= r.min && x <= r.max) return true;
+      } else if (Math.abs(x - r.at) <= ROAD_HALF && z >= r.min && z <= r.max) return true;
+    }
+    return false;
+  }
+  function nextRoad(fromId, atId, preferTurn) {
+    const node = ROAD_NODES[atId];
+    const prev = ROAD_NODES[fromId];
+    if (!node) return fromId;
+    const options = node.n.filter((id) => id !== fromId);
+    const pool = options.length ? options : node.n.slice();
+    if (preferTurn && prev) {
+      const dx0 = Math.sign(node.x - prev.x);
+      const dz0 = Math.sign(node.z - prev.z);
+      const turns = pool.filter((id) => {
+        const nxt = ROAD_NODES[id];
+        return Math.sign(nxt.x - node.x) !== dx0 || Math.sign(nxt.z - node.z) !== dz0;
+      });
+      if (turns.length) return turns[Math.floor(Math.random() * turns.length)];
+    }
+    return pool[Math.floor(Math.random() * pool.length)];
   }
   function bluffY(x, z) {
     if (z < 24 || z > 40) return null;
@@ -20554,12 +21734,9 @@ void main() {
   }
   function surfaceTag(x, z) {
     if (isWater(x, z)) return "water";
-    if (Math.abs(z - 48) < 4.3 && x > -125 && x < 155) return "concrete";
-    if (Math.abs(z + 16) < 4.3 && x > -125 && x < 148) return "concrete";
-    if (Math.abs(x) < 4.3 && z > -24 && z < 120) return "concrete";
-    if (Math.abs(x - 80) < 4.3 && z > -24 && z < 96) return "concrete";
-    if (x < -58 && z > 76 && z < 122) return "dirt";
-    if (z < -18 && z > -34) return "sand";
+    if (onRoad(x, z)) return "concrete";
+    if (inRough(x, z)) return "dirt";
+    if (z < -18 && z > -36) return "sand";
     const ramp = bluffY(x, z);
     if (ramp !== null && ramp > 0.4) return "concrete";
     return "grass";
@@ -20605,8 +21782,8 @@ void main() {
     return true;
   }
   function clampWorld(pos) {
-    pos.x = Math.max(-135, Math.min(175, pos.x));
-    pos.z = Math.max(-170, Math.min(132, pos.z));
+    pos.x = Math.max(BOUNDS.minX, Math.min(BOUNDS.maxX, pos.x));
+    pos.z = Math.max(BOUNDS.minZ, Math.min(BOUNDS.maxZ, pos.z));
   }
   function moveBody(pos, vel, radius, height, dt, group) {
     pos.x += vel.x * dt;
@@ -20698,13 +21875,113 @@ void main() {
   function yawToFace(dx, dz) {
     return Math.atan2(-dx, -dz);
   }
-  var UP, solids, circlePos;
+  var UP, solids, circlePos, BOUNDS, ROAD_HALF, ROAD_SPANS, NODE_LIST, ROAD_EDGES, ROAD_NODES;
   var init_collide = __esm({
     "src/collide.js"() {
       init_three_module();
       UP = new Vector3(0, 1, 0);
       solids = [];
       circlePos = new Vector3();
+      BOUNDS = { minX: -250, maxX: 275, minZ: -190, maxZ: 225 };
+      ROAD_HALF = 4.2;
+      ROAD_SPANS = [
+        { axis: "z", at: 48, min: -230, max: 255 },
+        { axis: "z", at: -16, min: -230, max: 145 },
+        { axis: "z", at: 120, min: -230, max: 255 },
+        { axis: "z", at: 180, min: -230, max: 255 },
+        { axis: "x", at: 0, min: -24, max: 210 },
+        { axis: "x", at: 80, min: -24, max: 210 },
+        { axis: "x", at: -120, min: -24, max: 210 },
+        { axis: "x", at: -160, min: -24, max: 210 },
+        { axis: "x", at: -210, min: -24, max: 210 },
+        { axis: "x", at: 190, min: 40, max: 210 },
+        { axis: "x", at: 240, min: 40, max: 210 }
+      ];
+      NODE_LIST = [
+        ["s1", -210, -16],
+        ["s2", -160, -16],
+        ["s3", -120, -16],
+        ["s4", 0, -16],
+        ["s5", 80, -16],
+        ["s6", 140, -16],
+        ["m1", -210, 48],
+        ["m2", -160, 48],
+        ["m3", -120, 48],
+        ["m4", 0, 48],
+        ["m5", 80, 48],
+        ["m6", 140, 48],
+        ["m7", 190, 48],
+        ["m8", 240, 48],
+        ["n1", -210, 120],
+        ["n2", -160, 120],
+        ["n3", -120, 120],
+        ["n4", 0, 120],
+        ["n5", 80, 120],
+        ["n6", 140, 120],
+        ["n7", 190, 120],
+        ["n8", 240, 120],
+        ["f1", -210, 180],
+        ["f2", -160, 180],
+        ["f3", -120, 180],
+        ["f4", 0, 180],
+        ["f5", 80, 180],
+        ["f7", 190, 180],
+        ["f8", 240, 180]
+      ];
+      ROAD_EDGES = [
+        ["s1", "s2"],
+        ["s2", "s3"],
+        ["s3", "s4"],
+        ["s4", "s5"],
+        ["s5", "s6"],
+        ["m1", "m2"],
+        ["m2", "m3"],
+        ["m3", "m4"],
+        ["m4", "m5"],
+        ["m5", "m6"],
+        ["m6", "m7"],
+        ["m7", "m8"],
+        ["n1", "n2"],
+        ["n2", "n3"],
+        ["n3", "n4"],
+        ["n4", "n5"],
+        ["n5", "n6"],
+        ["n6", "n7"],
+        ["n7", "n8"],
+        ["f1", "f2"],
+        ["f2", "f3"],
+        ["f3", "f4"],
+        ["f4", "f5"],
+        ["f5", "f7"],
+        ["f7", "f8"],
+        ["s1", "m1"],
+        ["m1", "n1"],
+        ["n1", "f1"],
+        ["s2", "m2"],
+        ["m2", "n2"],
+        ["n2", "f2"],
+        ["s3", "m3"],
+        ["m3", "n3"],
+        ["n3", "f3"],
+        ["s4", "m4"],
+        ["m4", "n4"],
+        ["n4", "f4"],
+        ["s5", "m5"],
+        ["m5", "n5"],
+        ["n5", "f5"],
+        ["s6", "m6"],
+        ["m6", "n6"],
+        ["m7", "n7"],
+        ["n7", "f7"],
+        ["m8", "n8"],
+        ["n8", "f8"]
+      ];
+      ROAD_NODES = {};
+      for (const [id, x, z] of NODE_LIST) ROAD_NODES[id] = { id, x, z, n: [] };
+      for (const [a, b] of ROAD_EDGES) {
+        ROAD_NODES[a].n.push(b);
+        ROAD_NODES[b].n.push(a);
+      }
     }
   });
 
@@ -20778,38 +22055,36 @@ void main() {
     parent.add(mesh);
     return mesh;
   }
-  function groundTexture() {
+  function paintLand(x0, z0, x1, z1) {
     const W = 1024;
-    const H = 640;
-    const x0 = -140;
-    const x1 = 180;
-    const z0 = -40;
-    const z1 = 140;
+    const H = 1024;
     const c = document.createElement("canvas");
     c.width = W;
     c.height = H;
     const g = c.getContext("2d");
     g.fillStyle = "#6fbe5c";
     g.fillRect(0, 0, W, H);
-    const px = (x, z) => (x - x0) / (x1 - x0) * W;
-    const py = (z) => (z - z0) / (z1 - z0) * H;
+    const px2 = (x) => (x - x0) / (x1 - x0) * W;
+    const py2 = (z) => (z - z0) / (z1 - z0) * H;
     const rect = (x, z, w, d, color) => {
       g.fillStyle = color;
-      g.fillRect(px(x - w / 2, 0), py(z - d / 2), w / (x1 - x0) * W, d / (z1 - z0) * H);
+      g.fillRect(px2(x - w / 2), py2(z - d / 2), w / (x1 - x0) * W, d / (z1 - z0) * H);
     };
-    g.globalAlpha = 0.45;
+    g.globalAlpha = 0.5;
+    rect(-198, 112, 100, 180, "#8d7a46");
+    rect(205, 125, 90, 160, "#b6e39a");
     const patches = [
       [-70, 70, 22, 16, "#5eae4c"],
       [10, 86, 28, 18, "#86d46c"],
       [70, 78, 24, 16, "#58a246"],
-      [-20, 20, 18, 14, "#8ed872"],
-      [110, 50, 20, 14, "#62b250"],
-      [40, 8, 16, 12, "#7bc85e"]
+      [40, 8, 16, 12, "#7bc85e"],
+      [120, 150, 30, 20, "#9ed67a"],
+      [-40, 150, 26, 18, "#62a84c"]
     ];
     for (const [x, z, w, d, color] of patches) rect(x, z, w, d, color);
     g.globalAlpha = 1;
     const lots = [
-      [-80, 92, 12, 16, "#d2b48a"],
+      [-80, 92, 14, 16, "#d2b48a"],
       [-36, 70, 16, 14, "#e7d3a4"],
       [40, 70, 16, 14, "#d7c89a"],
       [-6, 72, 14, 13, "#e8c8b0"],
@@ -20817,23 +22092,23 @@ void main() {
       [88, 24, 18, 16, "#d4c4ee"],
       [18, 104, 24, 24, "#d5dde6"],
       [64, 104, 22, 20, "#f0d0b4"],
-      [136, -6, 14, 14, "#e6c98a"]
+      [136, -6, 14, 14, "#e6c98a"],
+      [-28, 32, 22, 16, "#c5d0e4"]
     ];
     for (const [x, z, w, d, color] of lots) rect(x, z, w, d, color);
-    rect(20, -29, 320, 22, "#e6c98a");
-    rect(20, 48, 280, 13.2, "#d9d3c4");
-    rect(10, -16, 270, 13.2, "#efe2c4");
-    rect(0, 48, 13.2, 150, "#d9d3c4");
-    rect(80, 30, 13.2, 120, "#d9d3c4");
-    rect(20, 48, 280, 8.6, "#4a5160");
-    rect(10, -16, 270, 8.6, "#4a5160");
-    rect(0, 48, 8.6, 150, "#4a5160");
-    rect(80, 30, 8.6, 120, "#4a5160");
-    rect(-82, 98, 50, 40, "#c4a574");
+    rect((x0 + x1) / 2, -25, x1 - x0, 16, "#e6c98a");
+    for (const r of ROAD_SPANS) {
+      if (r.axis === "z") rect((r.min + r.max) / 2, r.at, r.max - r.min, 12.4, "#d9d3c4");
+      else rect(r.at, (r.min + r.max) / 2, 12.4, r.max - r.min, "#d9d3c4");
+    }
+    for (const r of ROAD_SPANS) {
+      if (r.axis === "z") rect((r.min + r.max) / 2, r.at, r.max - r.min, 8.2, "#4a5160");
+      else rect(r.at, (r.min + r.max) / 2, 8.2, r.max - r.min, "#4a5160");
+    }
     g.fillStyle = "#f2e38a";
-    for (let x = -110; x < 140; x += 8) {
-      g.fillRect(px(x, 0), py(47.6), 18, 3);
-      g.fillRect(px(x, 0), py(-16.4), 18, 3);
+    for (const r of ROAD_SPANS) {
+      if (r.axis !== "z") continue;
+      for (let x = r.min; x < r.max; x += 8) g.fillRect(px2(x), py2(r.at - 0.35), 14, 3);
     }
     const tex = new CanvasTexture(c);
     tex.colorSpace = SRGBColorSpace;
@@ -20841,8 +22116,48 @@ void main() {
     tex.minFilter = LinearFilter;
     tex.wrapS = ClampToEdgeWrapping;
     tex.wrapT = ClampToEdgeWrapping;
-    tex.userData = { px, py, x0, z0, x1, z1 };
     return tex;
+  }
+  function addLand(parent, x0, z0, x1, z1) {
+    const w = x1 - x0;
+    const d = z1 - z0;
+    const mesh = new Mesh(
+      new PlaneGeometry(w, d),
+      new MeshToonMaterial({ map: paintLand(x0, z0, x1, z1), gradientMap })
+    );
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set((x0 + x1) / 2, 0, (z0 + z1) / 2);
+    mesh.name = "ground";
+    mesh.receiveShadow = true;
+    parent.add(mesh);
+    return mesh;
+  }
+  function addWater(parent, name, x0, z0, x1, z1) {
+    const w = x1 - x0;
+    const d = z1 - z0;
+    const cx = (x0 + x1) / 2;
+    const cz = (z0 + z1) / 2;
+    const sea = new Mesh(
+      new PlaneGeometry(w, d),
+      new MeshToonMaterial({
+        color: "#1f78d0",
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: true,
+        gradientMap
+      })
+    );
+    sea.rotation.x = -Math.PI / 2;
+    sea.position.set(cx, -0.16, cz);
+    sea.name = name;
+    sea.userData.water = true;
+    parent.add(sea);
+    const bed = new Mesh(new PlaneGeometry(w, d), toon("#1a4e78"));
+    bed.rotation.x = -Math.PI / 2;
+    bed.position.set(cx, -7.6, cz);
+    bed.name = name + "-bed";
+    parent.add(bed);
+    addBox(cx, -7.75, cz, w, 0.3, d, "floor", "sand", "world");
   }
   function makeRoom(id, originX, paint, w, d, h, outside) {
     const group = new Group();
@@ -20872,12 +22187,23 @@ void main() {
     ceil.userData.group = id;
     group.add(ceil);
     occluders.push(ceil);
-    const spawn = new Vector3(ox, 0, oz + d * 0.2);
     const exit = addExitDoor(group, id, ox, oz, d);
+    const spawn = exit.clone();
     const bulb = new Mesh(new SphereGeometry(0.16, 8, 8), basic("#fff6df"));
     bulb.position.set(ox, h - 0.32, oz);
     group.add(bulb);
-    rooms[id] = { id, group, spawn, exit, outside, w, d, h, origin: new Vector3(ox, 0, oz) };
+    rooms[id] = {
+      id,
+      group,
+      spawn,
+      exit,
+      outside,
+      w,
+      d,
+      h,
+      spawnYaw: Math.PI,
+      origin: new Vector3(ox, 0, oz)
+    };
     doors.push({
       room: id,
       x: outside.x,
@@ -21021,9 +22347,9 @@ void main() {
     box(g, alongX ? 1.7 : 0.7, 0.1, alongX ? 0.55 : 1.7, "#f3e2b8", faceX + dirx * 1.9, 0.05, faceZ + dirz * 1.9, null, "concrete");
     box(g, alongX ? 2.3 : 1.2, 0.16, alongX ? 1.2 : 2.3, b.trim, faceX + dirx * 0.9, 2.62, faceZ + dirz * 0.9, null, "wood");
     for (const s of [-1, 1]) {
-      const px = faceX + dirx * 1.4 + (alongX ? s * 1.05 : 0);
-      const pz = faceZ + dirz * 1.4 + (alongX ? 0 : s * 1.05);
-      box(g, 0.14, 2.5, 0.14, "#24160f", px, 1.25, pz, null, "wood");
+      const px2 = faceX + dirx * 1.4 + (alongX ? s * 1.05 : 0);
+      const pz2 = faceZ + dirz * 1.4 + (alongX ? 0 : s * 1.05);
+      box(g, 0.14, 2.5, 0.14, "#24160f", px2, 1.25, pz2, null, "wood");
     }
     box(g, alongX ? 1.05 : 0.7, 0.04, alongX ? 0.7 : 1.05, "#ff5d6c", faceX + dirx * 0.75, 0.18, faceZ + dirz * 0.75, null, "concrete");
     const bulb = new Mesh(new SphereGeometry(0.11, 8, 8), basic("#ffe7a0"));
@@ -21033,10 +22359,18 @@ void main() {
     if (b.signText) {
       sign(parent, b.signText, b.trim, "#1a1220", faceX + dirx * 0.15, signY, faceZ + dirz * 0.15, ry, Math.min(b.w * 0.72, 4.6), 0.8);
     }
-    return { x: b.x + dirx * (b.w / 2 + 1.7), z: b.z + dirz * (b.d / 2 + 1.7) };
+    return {
+      x: b.x + dirx * (b.w / 2 + 1.7),
+      z: b.z + dirz * (b.d / 2 + 1.7),
+      yaw: yawToFace(dirx, dirz)
+    };
   }
   function buildShell(parent, b) {
     const shell = box(parent, b.w, b.h, b.d, b.color, b.x, b.h / 2, b.z, "block", "concrete", "world", true);
+    if (b.kind === "police") shell.name = "police-station";
+    else if (b.kind === "nice") shell.name = "house-nice";
+    else if (b.kind === "rough") shell.name = "house-rough";
+    else if (b.kind === "town") shell.name = "house-town";
     inkMesh(shell, 1.012);
     const stripeH = Math.min(0.32, Math.max(0.18, b.h * 0.045));
     box(parent, b.w + 0.16, stripeH, b.d + 0.16, b.trim, b.x, b.h - stripeH * 1.4, b.z, null, "concrete");
@@ -21044,6 +22378,16 @@ void main() {
     box(parent, b.w + 0.85, 0.32, b.d + 0.85, b.trim, b.x, b.h + 0.14, b.z, null, "concrete");
     if (b.h < 14) {
       box(parent, b.w * 0.42, 0.4, b.d * 0.32, b.color, b.x, b.h + 0.46, b.z, null, "concrete");
+    }
+    if (b.home) {
+      box(parent, 0.46, 0.7, 0.46, "#6d5844", b.x + b.w * 0.28, b.h + 0.55, b.z - b.d * 0.2, null, "concrete");
+    }
+    if (b.kind === "police") {
+      const red = new Mesh(new SphereGeometry(0.22, 8, 8), basic("#ff3040"));
+      const blue = new Mesh(new SphereGeometry(0.22, 8, 8), basic("#3aa0ff"));
+      red.position.set(b.x - 0.4, b.h + 0.7, b.z);
+      blue.position.set(b.x + 0.4, b.h + 0.7, b.z);
+      parent.add(red, blue);
     }
     if (b.id === "trailer") {
       const geo = new CylinderGeometry(0.4, 0.4, 0.22, 12);
@@ -21063,7 +22407,7 @@ void main() {
     gradientMap = makeGradient();
     scene = new Scene();
     scene.background = new Color("#79c8ff");
-    scene.fog = new Fog("#79c8ff", 70, 230);
+    scene.fog = new Fog("#79c8ff", 90, 360);
     camera = new PerspectiveCamera(62, 1, 0.12, 500);
     const shareBuild = typeof window !== "undefined" && window.LOWTIDE_SHARE === true;
     renderer = new WebGLRenderer({ antialias: shareBuild ? false : true });
@@ -21082,39 +22426,28 @@ void main() {
     sun.position.set(40, 70, 24);
     sun.castShadow = true;
     sun.shadow.mapSize.set(shareBuild ? 1024 : 2048, shareBuild ? 1024 : 2048);
-    sun.shadow.camera.left = -90;
-    sun.shadow.camera.right = 90;
-    sun.shadow.camera.top = 90;
-    sun.shadow.camera.bottom = -90;
-    sun.shadow.camera.far = 220;
+    sun.shadow.camera.left = -42;
+    sun.shadow.camera.right = 42;
+    sun.shadow.camera.top = 42;
+    sun.shadow.camera.bottom = -42;
+    sun.shadow.camera.far = 160;
+    sunLight = sun;
     sun.shadow.bias = -4e-4;
     scene.add(sun);
     scene.add(sun.target);
     town = new Group();
     scene.add(town);
-    const groundMat = new MeshToonMaterial({ map: groundTexture(), gradientMap });
-    const ground = new Mesh(new PlaneGeometry(320, 180), groundMat);
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.set(20, 0, 50);
-    ground.name = "ground";
-    ground.receiveShadow = true;
-    town.add(ground);
-    const sea = new Mesh(
-      new PlaneGeometry(420, 220),
-      new MeshToonMaterial({ color: "#1f78d0", transparent: true, opacity: 0.78, gradientMap })
-    );
-    sea.rotation.x = -Math.PI / 2;
-    sea.position.set(30, -0.08, -110);
-    sea.name = "sea";
-    town.add(sea);
-    const bed = new Mesh(
-      new PlaneGeometry(420, 220),
-      toon("#1a4e78")
-    );
-    bed.rotation.x = -Math.PI / 2;
-    bed.position.set(30, -8, -110);
-    town.add(bed);
-    addBox(30, -8.15, -110, 340, 0.3, 200, "floor", "sand", "world");
+    const x0 = BOUNDS.minX - 10;
+    const x1 = BOUNDS.maxX + 8;
+    const z0 = BOUNDS.minZ - 10;
+    const z1 = BOUNDS.maxZ + 8;
+    addLand(town, x0, -34, 150, z1);
+    addLand(town, x0, z0, -130, -34);
+    addLand(town, 210, z0, x1, -34);
+    addLand(town, 196, -34, x1, 8);
+    addLand(town, 150, 8, x1, z1);
+    addWater(town, "sea", -130.2, z0, 210.2, -33.82);
+    addWater(town, "sea-inlet", 149.82, -34.18, 196.18, 8.18);
     box(town, 4.2, 0.4, 56, "#e4d2a8", 122, 0.2, -56, "floor", "wood", "world", false);
     for (let z = -34; z > -82; z -= 6) {
       box(town, 0.25, 1.4, 0.25, "#8a5a32", 120, -0.2, z, null, "wood");
@@ -21178,8 +22511,9 @@ void main() {
     ];
     for (const b of buildings) {
       const stand = buildShell(town, b);
-      const outside = { x: stand.x, z: stand.z, label: b.label };
+      const outside = { x: stand.x, z: stand.z, yaw: stand.yaw, label: b.label };
       makeRoom(b.id, b.pocket, b.paint, b.roomW, b.roomD, b.roomH, outside);
+      landmarks.push({ x: b.x, z: b.z, kind: b.kind || "shop", name: b.label });
     }
     const apts = [
       { id: "gull-1", name: "Carpet Fresh", price: 8e3, pocket: 3e3, lobby: "gull-lobby" },
@@ -21239,6 +22573,7 @@ void main() {
       town.add(g);
     }
     furnishInteriors();
+    addDistricts();
     const crate = new Mesh(new BoxGeometry(0.9, 0.7, 0.9), toon("#d08a3a"));
     crate.position.set(70, -6.4, -120);
     crate.name = "cooler";
@@ -21270,9 +22605,273 @@ void main() {
       box(r.group, 3.5, 1, 1.2, "#2a3140", r.origin.x, 0.5, r.origin.z - 2, "block", "wood", id);
     }
   }
+  function chainMaterial() {
+    if (chainMat) return chainMat;
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 64;
+    const g = c.getContext("2d");
+    g.clearRect(0, 0, 64, 64);
+    g.strokeStyle = "#d5dbe3";
+    g.lineWidth = 3;
+    g.beginPath();
+    for (let i = -64; i <= 64; i += 16) {
+      g.moveTo(i, 0);
+      g.lineTo(i + 64, 64);
+      g.moveTo(i, 64);
+      g.lineTo(i + 64, 0);
+    }
+    g.stroke();
+    const tex = new CanvasTexture(c);
+    tex.wrapS = RepeatWrapping;
+    tex.wrapT = RepeatWrapping;
+    tex.colorSpace = SRGBColorSpace;
+    chainMat = new MeshBasicMaterial({ map: tex, transparent: true, side: DoubleSide, depthWrite: false });
+    return chainMat;
+  }
+  function woodFence(x, z, len, axis) {
+    const g = new Group();
+    g.name = "fence-wood";
+    town.add(g);
+    const posts = Math.max(2, Math.round(len / 1.7));
+    for (let i = 0; i <= posts; i++) {
+      const t = (i / posts - 0.5) * len;
+      const px2 = axis === "x" ? x + t : x;
+      const pz2 = axis === "z" ? z + t : z;
+      box(g, 0.14, 1.05, 0.14, "#8a5a32", px2, 0.52, pz2, null, "wood");
+    }
+    if (axis === "x") {
+      box(g, len, 0.1, 0.08, "#c4a574", x, 0.78, z, "block", "wood");
+      box(g, len, 0.1, 0.08, "#c4a574", x, 0.4, z, null, "wood");
+    } else {
+      box(g, 0.08, 0.1, len, "#c4a574", x, 0.78, z, "block", "wood");
+      box(g, 0.08, 0.1, len, "#c4a574", x, 0.4, z, null, "wood");
+    }
+  }
+  function chainFence(x, z, len, axis) {
+    const g = new Group();
+    g.name = "fence-chain";
+    town.add(g);
+    const posts = Math.max(2, Math.round(len / 2.2));
+    for (let i = 0; i <= posts; i++) {
+      const t = (i / posts - 0.5) * len;
+      const px2 = axis === "x" ? x + t : x;
+      const pz2 = axis === "z" ? z + t : z;
+      box(g, 0.1, 1.35, 0.1, "#5c6770", px2, 0.68, pz2, null, "metal");
+    }
+    const panel = new Mesh(new PlaneGeometry(len, 1.15), chainMaterial());
+    panel.position.set(x, 0.7, z);
+    if (axis === "z") panel.rotation.y = Math.PI / 2;
+    const mat = chainMaterial();
+    mat.map.repeat.set(Math.max(2, len / 1.6), 2);
+    g.add(panel);
+    if (axis === "x") box(g, len, 1.15, 0.08, "#000000", x, 0.7, z, "block", "metal");
+    else box(g, 0.08, 1.15, len, "#000000", x, 0.7, z, "block", "metal");
+    g.children[g.children.length - 1].visible = false;
+  }
+  function tree(x, z, fat) {
+    const g = new Group();
+    g.name = "tree";
+    town.add(g);
+    const trunk = new Mesh(new CylinderGeometry(0.16, 0.26, 1.35, 6), toon("#8a5a32"));
+    trunk.position.set(x, 0.7, z);
+    const leaf = new Mesh(new SphereGeometry(fat ? 1.2 : 0.85, 8, 6), toon(fat ? "#3aaa55" : "#2d8a40"));
+    leaf.position.set(x, 1.95, z);
+    leaf.scale.y = 0.85;
+    g.add(trunk, leaf);
+  }
+  function bush(x, z, trimmed) {
+    const m = new Mesh(
+      new SphereGeometry(trimmed ? 0.42 : 0.55, 7, 5),
+      toon(trimmed ? "#8ee06a" : "#3f6a34")
+    );
+    m.position.set(x, trimmed ? 0.3 : 0.26, z);
+    m.scale.set(trimmed ? 1.15 : 1.2, trimmed ? 0.72 : 0.5, trimmed ? 1.15 : 1);
+    m.name = "bush";
+    town.add(m);
+  }
+  function shed(x, z, color, rough) {
+    const shell = box(town, rough ? 3.4 : 3.1, rough ? 2.4 : 2.6, rough ? 2.8 : 2.6, color, x, rough ? 1.2 : 1.3, z, "block", "concrete", "world", false);
+    shell.name = rough ? "shed-rough" : "shed-nice";
+    inkMesh(shell, 1.03);
+    box(town, rough ? 3.7 : 3.5, 0.16, rough ? 3.1 : 2.9, rough ? "#4a4038" : "#fff6e4", x, rough ? 2.45 : 2.7, z, null, "concrete");
+  }
+  function addDistricts() {
+    const niceColors = ["#f7f3ea", "#d9f5ea", "#d5e8f8", "#ffe7c2", "#f4efe4", "#e7fff6"];
+    const roughColors = ["#6b5344", "#7a3e3e", "#5c5a52", "#4e4338", "#6a5a48", "#5a4638", "#75614e"];
+    const nice = [
+      [168, 82],
+      [168, 148],
+      [168, 166],
+      [214, 82],
+      [214, 148],
+      [214, 166]
+    ];
+    const rough = [
+      [-186, 78],
+      [-186, 104],
+      [-186, 150],
+      [-186, 168],
+      [-232, 78],
+      [-232, 104],
+      [-232, 150]
+    ];
+    const fill = [
+      [40, 92, "#f0d0b0", "#fff4dc"],
+      [-136, 70, "#e7c48a", "#6b4a32"],
+      [112, 82, "#c9e4f5", "#1f4e79"],
+      [-58, 88, "#f2b48a", "#fff4dc"]
+    ];
+    let pocket2 = 3600;
+    const place = (spec) => {
+      const stand = buildShell(town, spec);
+      const outside = { x: stand.x, z: stand.z, yaw: stand.yaw, label: spec.label };
+      const room = makeRoom(spec.id, spec.pocket, spec.paint, spec.roomW, spec.roomD, spec.roomH, outside);
+      room.district = spec.kind;
+      if (spec.kind === "police") {
+        box(room.group, 3.4, 0.9, 0.9, "#1a2744", room.origin.x, 0.45, room.origin.z + 1.4, "block", "wood", spec.id);
+      } else {
+        box(room.group, 1.5, 0.4, 0.8, "#c9845a", room.origin.x - 1.6, 0.28, room.origin.z + 1.6, "block", "wood", spec.id);
+      }
+      landmarks.push({ x: spec.x, z: spec.z, kind: spec.kind, name: spec.label });
+    };
+    place({
+      id: "police",
+      signText: "POLICE",
+      x: -28,
+      z: 32,
+      w: 16,
+      d: 10,
+      h: 7.2,
+      color: "#243e78",
+      trim: "#f4f7fb",
+      door: "+z",
+      pocket: pocket2,
+      kind: "police",
+      roomW: 12,
+      roomD: 10,
+      roomH: 3.8,
+      paint: { wall: "#d7e3f5", floor: "#9aa4b4", ceil: "#f4f7fb" },
+      label: "Police Station"
+    });
+    pocket2 += 48;
+    nice.forEach(([x, z], i) => {
+      const door = z > 120 ? "+z" : "-z";
+      place({
+        id: "hill-" + (i + 1),
+        signText: "",
+        x,
+        z,
+        w: 7.2,
+        d: 6.2,
+        h: 4.5,
+        color: niceColors[i % niceColors.length],
+        trim: "#fffaf2",
+        door,
+        pocket: pocket2,
+        kind: "nice",
+        home: true,
+        roomW: 8,
+        roomD: 7.2,
+        roomH: 3.2,
+        paint: { wall: "#f7f1e6", floor: "#e7d7b8", ceil: "#fffaf2" },
+        label: "Hillcrest House"
+      });
+      pocket2 += 48;
+    });
+    rough.forEach(([x, z], i) => {
+      const door = z > 120 ? "+z" : "-z";
+      place({
+        id: "cut-" + (i + 1),
+        signText: "",
+        x,
+        z,
+        w: 8,
+        d: 6.6,
+        h: 3.7,
+        color: roughColors[i % roughColors.length],
+        trim: "#2a2118",
+        door,
+        pocket: pocket2,
+        kind: "rough",
+        home: true,
+        roomW: 8,
+        roomD: 7.2,
+        roomH: 3.1,
+        paint: { wall: "#cbb59a", floor: "#8d7356", ceil: "#e6d7c3" },
+        label: "Cut House"
+      });
+      pocket2 += 48;
+    });
+    fill.forEach(([x, z, color, trim], i) => {
+      place({
+        id: "house-" + (i + 1),
+        signText: "",
+        x,
+        z,
+        w: 7,
+        d: 6,
+        h: 4.2,
+        color,
+        trim,
+        door: "-z",
+        pocket: pocket2,
+        kind: "town",
+        home: true,
+        roomW: 8,
+        roomD: 7,
+        roomH: 3.2,
+        paint: { wall: "#f6ead8", floor: "#d7c4a4", ceil: "#fff6ea" },
+        label: "House"
+      });
+      pocket2 += 48;
+    });
+    [
+      [164, 74, 10, "x"],
+      [210, 74, 10, "x"],
+      [164, 158, 12, "x"],
+      [210, 158, 12, "x"],
+      [176, 100, 8, "z"],
+      [222, 100, 8, "z"]
+    ].forEach(([x, z, len, axis]) => woodFence(x, z, len, axis));
+    [
+      [-176, 70, 14, "x"],
+      [-176, 96, 14, "x"],
+      [-228, 70, 12, "x"],
+      [-228, 140, 12, "z"],
+      [-198, 136, 10, "z"]
+    ].forEach(([x, z, len, axis]) => chainFence(x, z, len, axis));
+    [
+      [176, 96],
+      [200, 96],
+      [226, 130],
+      [180, 168],
+      [150, 70],
+      [230, 70],
+      [24, 130],
+      [-40, 140],
+      [96, 140],
+      [48, 36],
+      [-100, 36],
+      [150, 36]
+    ].forEach(([x, z], i) => tree(x, z, i % 2 === 0));
+    [[-170, 90], [-222, 130], [-150, 64], [60, 130], [-20, 36]].forEach(([x, z]) => tree(x, z, false));
+    [[160, 78], [176, 78], [206, 78], [222, 78], [160, 152], [222, 152], [190, 170]].forEach(([x, z]) => bush(x, z, true));
+    [[-178, 86], [-194, 110], [-224, 90], [-224, 140], [-160, 70]].forEach(([x, z]) => bush(x, z, false));
+    [[156, 96], [200, 166], [226, 100]].forEach(([x, z]) => shed(x, z, "#f4efe4", false));
+    [[-170, 130], [-220, 160], [-150, 64]].forEach(([x, z]) => shed(x, z, "#5a4638", true));
+  }
   function tickWorld(time) {
+    const bob = -0.16 + Math.sin(time * 0.65) * 0.02;
     const sea = scene.getObjectByName("sea");
-    if (sea) sea.position.y = -0.08 + Math.sin(time * 0.8) * 0.12;
+    const inlet = scene.getObjectByName("sea-inlet");
+    if (sea) sea.position.y = bob;
+    if (inlet) inlet.position.y = bob;
+    if (sunLight) {
+      sunLight.target.position.set(body.pos.x, 0, body.pos.z);
+      sunLight.position.set(body.pos.x + 24, 46, body.pos.z + 12);
+      sunLight.target.updateMatrixWorld();
+    }
     scene.traverse((obj) => {
       if (obj.name !== "gull") return;
       const p = obj.userData.phase;
@@ -21287,10 +22886,11 @@ void main() {
     if (!interior) return occluders.filter((m) => m.userData.group === "world");
     return occluders.filter((m) => m.userData.group === interior);
   }
-  var rooms, doors, occluders, scene, camera, renderer, gradientMap, mats, town, inkMat, spots;
+  var rooms, doors, occluders, scene, camera, renderer, gradientMap, landmarks, mats, town, sunLight, chainMat, inkMat, spots;
   var init_world = __esm({
     "src/world.js"() {
       init_three_module();
+      init_state();
       init_collide();
       rooms = {};
       doors = [];
@@ -21299,8 +22899,11 @@ void main() {
       camera = null;
       renderer = null;
       gradientMap = null;
+      landmarks = [];
       mats = /* @__PURE__ */ new Map();
       town = null;
+      sunLight = null;
+      chainMat = null;
       inkMat = null;
       spots = {
         dez: { x: 86, y: 0, z: 40 },
@@ -21330,6 +22933,18 @@ void main() {
     inkMesh(mesh, scale);
     return mesh;
   }
+  function tube(radius, length, color) {
+    const geo = new CapsuleGeometry(radius, Math.max(0.05, length - radius * 2), 3, 8);
+    return withInk(solid(geo, color));
+  }
+  function pivotLimb(radius, length, color, x, y, z) {
+    const pivot = new Group();
+    pivot.position.set(x, y, z);
+    const mesh = tube(radius, length, color);
+    mesh.position.y = -length / 2;
+    pivot.add(mesh);
+    return { pivot, mesh };
+  }
   function fillHair(mount, hair) {
     while (mount.children.length) mount.remove(mount.children[0]);
     const color = hair === "cap" ? CAP_RED : HAIR_INK;
@@ -21339,150 +22954,243 @@ void main() {
       return mesh;
     };
     if (hair === "buzz") {
-      const m = add(solid(new SphereGeometry(0.27, 10, 8), color));
-      m.position.set(0, 1.78, -0.02);
-      m.scale.set(1, 0.42, 1);
+      const m = add(solid(new SphereGeometry(0.3, 10, 8), color));
+      m.position.set(0, 0.2, -0.02);
+      m.scale.set(1.05, 0.42, 1.02);
     } else if (hair === "mop") {
-      const m = add(solid(new SphereGeometry(0.32, 10, 8), color));
-      m.position.set(0, 1.78, 0.02);
-      m.scale.set(1.08, 0.7, 1.02);
+      const m = add(solid(new SphereGeometry(0.34, 10, 8), color));
+      m.position.set(0, 0.16, 0.02);
+      m.scale.set(1.12, 0.72, 1.05);
     } else if (hair === "spikes") {
       for (let i = 0; i < 4; i++) {
-        const m = add(solid(new ConeGeometry(0.07, 0.32, 5), color));
-        m.position.set(-0.14 + i * 0.09, 1.96, -0.02);
+        const m = add(solid(new ConeGeometry(0.07, 0.34, 5), color));
+        m.position.set(-0.16 + i * 0.1, 0.42, -0.02);
       }
     } else if (hair === "bun") {
-      const m = add(solid(new SphereGeometry(0.13, 8, 8), color));
-      m.position.set(0, 1.98, 0.02);
+      const m = add(solid(new SphereGeometry(0.14, 8, 8), color));
+      m.position.set(0, 0.4, 0.02);
     } else {
-      const cap = add(solid(new BoxGeometry(0.5, 0.14, 0.46), color));
-      cap.position.set(0, 1.84, 0);
-      const brim = add(solid(new BoxGeometry(0.5, 0.05, 0.2), color));
-      brim.position.set(0, 1.76, -0.26);
+      const cap = add(solid(new BoxGeometry(0.62, 0.16, 0.56), color));
+      cap.position.set(0, 0.28, 0);
+      const brim = add(solid(new BoxGeometry(0.62, 0.05, 0.22), color));
+      brim.position.set(0, 0.18, -0.34);
     }
   }
   function layoutLegs() {
+    if (!shinL) return;
     const shorts = state.style.pants === "shorts";
-    const scaleY = shorts ? 0.7 : 1;
-    const y = shorts ? 0.3 : 0.36;
-    legL.scale.y = scaleY;
-    legR.scale.y = scaleY;
-    legL.rotation.set(0, 0, 0);
-    legR.rotation.set(0, 0, 0);
-    legL.position.set(-0.15, y, 0);
-    legR.position.set(0.15, y, 0);
+    const color = shorts ? SKIN : state.style.pantsColor;
+    shinL.material = toon(color);
+    shinR.material = toon(color);
     if (pocket) pocket.visible = state.style.pants === "cargo";
   }
   function standPose() {
     if (!visual) return;
-    visual.position.y = 0;
-    visual.rotation.set(0, 0, 0);
-    if (armL) {
-      armL.position.set(-0.46, 1.05, 0);
-      armR.position.set(0.46, 1.05, 0);
-      armL.rotation.set(0, 0, 0);
-      armR.rotation.set(0, 0, 0);
-    }
-    if (legL) layoutLegs();
+    visual.userData.sit = false;
+    poseFigure(visual, "idle", 0);
   }
   function sitPose() {
-    visual.position.y = 0;
-    visual.rotation.set(0, 0, 0);
-    legL.scale.y = 1;
-    legR.scale.y = 1;
-    legL.position.set(-0.15, 0.46, -0.18);
-    legR.position.set(0.15, 0.46, -0.18);
-    legL.rotation.x = -1.25;
-    legR.rotation.x = -1.25;
-    armL.position.set(-0.36, 1.02, -0.2);
-    armR.position.set(0.36, 1.02, -0.2);
-    armL.rotation.x = -0.85;
-    armR.rotation.x = -0.85;
+    if (!visual) return;
+    visual.userData.sit = true;
+    poseFigure(visual, "sit", 0);
     if (pocket) pocket.visible = false;
+  }
+  function setKnees(rig, left, right) {
+    if (rig.kneeL) rig.kneeL.rotation.set(left, 0, 0);
+    if (rig.kneeR) rig.kneeR.rotation.set(right, 0, 0);
+  }
+  function applySit(rig) {
+    rig.visual.position.y = 0;
+    rig.visual.rotation.set(0, 0, 0);
+    rig.legL.rotation.set(1.15, 0, 0.06);
+    rig.legR.rotation.set(1.15, 0, -0.06);
+    setKnees(rig, -1.25, -1.25);
+    rig.armL.rotation.set(0.8, 0, 0.32);
+    rig.armR.rotation.set(0.8, 0, -0.32);
+    if (rig.head) rig.head.rotation.set(0, 0, 0);
+  }
+  function poseFigure(group, clip, time) {
+    const rig = group && group.userData && group.userData.rig;
+    if (!rig) return;
+    const t = time || 0;
+    if (clip === "sit" || group.userData.sit) {
+      applySit(rig);
+      return;
+    }
+    const bodyG = rig.visual;
+    bodyG.position.y = 0;
+    bodyG.rotation.set(0, 0, 0);
+    if (rig.head) rig.head.rotation.set(0, 0, 0);
+    if (clip === "swim") {
+      bodyG.rotation.x = -1.45;
+      bodyG.position.y = 0.12;
+      const s2 = Math.sin(t * 6.5);
+      const k = Math.sin(t * 8.5);
+      rig.armL.rotation.set(s2 * 1.35, 0, 0.7);
+      rig.armR.rotation.set(-s2 * 1.35, 0, -0.7);
+      rig.legL.rotation.set(k * 0.55, 0, 0.1);
+      rig.legR.rotation.set(-k * 0.55, 0, -0.1);
+      setKnees(rig, -0.35 - Math.max(0, k) * 0.9, -0.35 - Math.max(0, -k) * 0.9);
+      if (rig.head) rig.head.rotation.x = -0.35 + Math.sin(t * 3) * 0.12;
+      return;
+    }
+    if (clip === "idle") {
+      const s2 = Math.sin(t * 1.7);
+      bodyG.rotation.z = s2 * 0.05;
+      bodyG.position.y = Math.sin(t * 1.7) * 0.025;
+      if (rig.head) rig.head.rotation.z = s2 * 0.08;
+      rig.armL.rotation.set(0.08, 0, 0.16 + s2 * 0.05);
+      rig.armR.rotation.set(0.08, 0, -0.16 - s2 * 0.05);
+      rig.legL.rotation.set(0, 0, 0.04);
+      rig.legR.rotation.set(0, 0, -0.04);
+      setKnees(rig, -0.08, -0.08);
+      return;
+    }
+    const run = clip === "run";
+    const freq = run ? 12 : 7.4;
+    const stride = run ? 1.22 : 0.74;
+    const swing = run ? 1.05 : 0.7;
+    const s = Math.sin(t * freq);
+    rig.legL.rotation.set(s * stride, 0, 0.04);
+    rig.legR.rotation.set(-s * stride, 0, -0.04);
+    const bend = (swingAmt) => 0.15 + Math.max(0, -swingAmt) * 0.85 + Math.max(0, swingAmt) * 0.25;
+    setKnees(rig, -bend(s), -bend(-s));
+    rig.armL.rotation.set(-s * swing, 0, 0.14);
+    rig.armR.rotation.set(s * swing, 0, -0.14);
+    bodyG.position.y = Math.abs(Math.sin(t * freq)) * (run ? 0.09 : 0.05);
+    bodyG.rotation.x = run ? -0.22 : 0;
+    bodyG.rotation.z = s * (run ? 0.07 : 0.045);
   }
   function figure(parent, spec) {
     const shirt = spec.shirt || "#ff5d6c";
     const pants = spec.pants || "#24315c";
-    const legGeo = new BoxGeometry(0.22, 0.64, 0.3);
-    const lL = withInk(solid(legGeo, pants));
-    const lR = withInk(solid(legGeo, pants));
-    lL.position.set(-0.15, 0.36, 0);
-    lR.position.set(0.15, 0.36, 0);
-    const bodyM = withInk(solid(new BoxGeometry(0.62, 0.62, 0.4), shirt));
-    bodyM.position.set(0, 1.02, 0);
-    const hd = withInk(solid(new SphereGeometry(0.26, 14, 12), SKIN), 1.06);
-    hd.position.set(0, 1.58, 0);
+    const shorts = (spec.pantsStyle || "shorts") === "shorts";
+    const hip = 0.58;
+    const left = pivotLimb(0.09, 0.5, pants, -0.15, hip, 0);
+    const right = pivotLimb(0.09, 0.5, pants, 0.15, hip, 0);
+    const shinColor = shorts ? SKIN : pants;
+    const shinLen = 0.22;
+    const sL = tube(0.075, shinLen, shinColor);
+    const sR = tube(0.075, shinLen, shinColor);
+    const kneeL = new Group();
+    const kneeR = new Group();
+    kneeL.position.y = -0.5;
+    kneeR.position.y = -0.5;
+    sL.position.set(0, -shinLen * 0.45, 0);
+    sR.position.set(0, -shinLen * 0.45, 0);
+    const shoeGeo = new BoxGeometry(0.2, 0.08, 0.28);
+    const shoeL = withInk(solid(shoeGeo, "#1a1220"));
+    const shoeR = withInk(solid(shoeGeo, "#1a1220"));
+    shoeL.position.set(0, -shinLen * 0.9, -0.05);
+    shoeR.position.set(0, -shinLen * 0.9, -0.05);
+    kneeL.add(sL, shoeL);
+    kneeR.add(sR, shoeR);
+    left.pivot.add(kneeL);
+    right.pivot.add(kneeR);
+    const pocketM = solid(new BoxGeometry(0.12, 0.1, 0.06), "#141018");
+    pocketM.position.set(0.08, -0.22, -0.1);
+    pocketM.visible = spec.pantsStyle === "cargo";
+    right.pivot.add(pocketM);
+    const torso2 = withInk(solid(new SphereGeometry(0.32, 14, 12), shirt), 1.05);
+    torso2.scale.set(1.22, 0.82, 1.02);
+    torso2.position.set(0, 0.96, 0);
+    const sleeveL2 = withInk(solid(new SphereGeometry(0.09, 8, 6), shirt));
+    const sleeveR2 = sleeveL2.clone();
+    sleeveL2.position.set(-0.38, 1.08, 0);
+    sleeveR2.position.set(0.38, 1.08, 0);
+    const armL2 = pivotLimb(0.065, 0.4, SKIN, -0.42, 1.05, 0);
+    const armR2 = pivotLimb(0.065, 0.4, SKIN, 0.42, 1.05, 0);
+    const headG = new Group();
+    headG.position.set(0, 1.4, 0);
+    const hd = withInk(solid(new SphereGeometry(0.34, 16, 14), SKIN), 1.04);
+    hd.scale.set(1.02, 1.12, 0.96);
     hd.name = "head";
-    const noseM = solid(new BoxGeometry(0.09, 0.08, 0.12), "#e09a78");
-    noseM.position.set(0, 1.56, -0.36);
+    headG.add(hd);
+    const eyeGeo = new SphereGeometry(0.115, 12, 10);
+    const eyeL = new Mesh(eyeGeo, EYE_WHITE);
+    const eyeR = new Mesh(eyeGeo, EYE_WHITE);
+    eyeL.position.set(-0.13, 0.04, -0.24);
+    eyeR.position.set(0.13, 0.04, -0.24);
+    const pupilGeo = new SphereGeometry(0.038, 8, 8);
+    const pL = new Mesh(pupilGeo, PUPIL);
+    const pR = new Mesh(pupilGeo, PUPIL);
+    pL.position.set(-0.13, 0.03, -0.34);
+    pR.position.set(0.13, 0.03, -0.34);
+    const mouth = solid(new BoxGeometry(0.1, 0.028, 0.04), "#c45b6a");
+    mouth.position.set(0, -0.14, -0.32);
+    const noseM = solid(new SphereGeometry(0.035, 6, 6), "#e09a78");
+    noseM.position.set(0, -0.02, -0.4);
     noseM.name = "nose";
-    const eyeGeo = new SphereGeometry(0.05, 8, 8);
-    const eyeL = solid(eyeGeo, "#fffaf2");
-    const eyeR = solid(eyeGeo, "#fffaf2");
-    eyeL.position.set(-0.1, 1.64, -0.22);
-    eyeR.position.set(0.1, 1.64, -0.22);
-    const pupilGeo = new SphereGeometry(0.026, 6, 6);
-    const pL = solid(pupilGeo, "#1a1220");
-    const pR = solid(pupilGeo, "#1a1220");
-    pL.position.set(-0.1, 1.64, -0.26);
-    pR.position.set(0.1, 1.64, -0.26);
-    const mouth = solid(new BoxGeometry(0.12, 0.035, 0.04), "#c45b5b");
-    mouth.position.set(0, 1.46, -0.32);
-    const aL = withInk(solid(new BoxGeometry(0.16, 0.52, 0.16), SKIN));
-    const aR = withInk(solid(new BoxGeometry(0.16, 0.52, 0.16), SKIN));
-    aL.position.set(-0.46, 1.05, 0);
-    aR.position.set(0.46, 1.05, 0);
-    const shoeGeo = new BoxGeometry(0.24, 0.12, 0.36);
-    const sL = withInk(solid(shoeGeo, "#1a1220"));
-    const sR = withInk(solid(shoeGeo, "#1a1220"));
-    sL.position.set(-0.15, 0.06, -0.02);
-    sR.position.set(0.15, 0.06, -0.02);
-    const hoodM = withInk(solid(new SphereGeometry(0.22, 10, 8), shirt));
-    hoodM.scale.set(1.15, 0.75, 0.9);
-    hoodM.position.set(0, 1.72, 0.12);
+    const hairG = new Group();
+    headG.add(eyeL, eyeR, pL, pR, mouth, noseM, hairG);
+    fillHair(hairG, spec.hair || "buzz");
+    const hoodM = withInk(solid(new SphereGeometry(0.28, 10, 8), shirt));
+    hoodM.scale.set(1.2, 0.7, 0.85);
+    hoodM.position.set(0, 0.08, 0.16);
     hoodM.visible = spec.top === "hoodie";
-    const lapL = solid(new BoxGeometry(0.05, 0.42, 0.05), "#1a1220");
-    const lapR = solid(new BoxGeometry(0.05, 0.42, 0.05), "#1a1220");
-    lapL.position.set(-0.08, 1.02, -0.22);
-    lapR.position.set(0.08, 1.02, -0.22);
+    headG.add(hoodM);
+    const lapL = solid(new BoxGeometry(0.05, 0.36, 0.05), "#1a1220");
+    const lapR = solid(new BoxGeometry(0.05, 0.36, 0.05), "#1a1220");
+    lapL.position.set(-0.08, 0.96, -0.28);
+    lapR.position.set(0.08, 0.96, -0.28);
     lapL.visible = spec.top === "jacket";
     lapR.visible = spec.top === "jacket";
-    const pocketM = solid(new BoxGeometry(0.12, 0.12, 0.05), "#141018");
-    pocketM.position.set(0.16, 0.04, -0.16);
-    pocketM.visible = spec.pantsStyle === "cargo";
-    lR.add(pocketM);
-    const hairG = new Group();
-    parent.add(lL, lR, bodyM, hd, noseM, eyeL, eyeR, pL, pR, mouth, aL, aR, sL, sR, hoodM, lapL, lapR, hairG);
-    fillHair(hairG, spec.hair || "buzz");
-    if (spec.sit) {
-      lL.position.set(-0.15, 0.46, -0.18);
-      lR.position.set(0.15, 0.46, -0.18);
-      lL.rotation.x = -1.25;
-      lR.rotation.x = -1.25;
-      aL.position.set(-0.36, 1.02, -0.2);
-      aR.position.set(0.36, 1.02, -0.2);
-      aL.rotation.x = -0.85;
-      aR.rotation.x = -0.85;
-      pocketM.visible = false;
+    let vest = null;
+    if (spec.vest) {
+      vest = withInk(solid(new BoxGeometry(0.5, 0.36, 0.28), "#1a2744"), 1.04);
+      vest.position.set(0, 0.98, -0.08);
+      vest.name = "vest";
+      const badge = solid(new BoxGeometry(0.1, 0.1, 0.04), "#f2d56b");
+      badge.position.set(0.12, 1.08, -0.24);
+      parent.add(vest, badge);
     }
-    return {
-      legL: lL,
-      legR: lR,
-      torso: bodyM,
-      armL: aL,
-      armR: aR,
-      head: hd,
-      nose: noseM,
+    parent.add(
+      left.pivot,
+      right.pivot,
+      torso2,
+      sleeveL2,
+      sleeveR2,
+      armL2.pivot,
+      armR2.pivot,
+      headG,
+      lapL,
+      lapR
+    );
+    const rig = {
+      visual: parent,
+      legL: left.pivot,
+      legR: right.pivot,
+      armL: armL2.pivot,
+      armR: armR2.pivot,
+      head: headG,
+      torso: torso2,
+      shinL: sL,
+      shinR: sR,
+      sleeveL: sleeveL2,
+      sleeveR: sleeveR2,
       hood: hoodM,
       lapelL: lapL,
       lapelR: lapR,
       pocket: pocketM,
-      hairMount: hairG
+      kneeL,
+      kneeR,
+      hairMount: hairG,
+      nose: noseM,
+      headMesh: hd,
+      vest
     };
+    parent.userData.rig = rig;
+    parent.userData.sit = !!spec.sit;
+    if (spec.sit) applySit(rig);
+    return rig;
   }
-  function makePerson({ shirt = "#ff5d6c", pants = "#24315c", hair = "buzz", sit = false } = {}) {
+  function makePerson({ shirt = "#ff5d6c", pants = "#24315c", hair = "buzz", sit = false, vest = false, top = "tee", pantsStyle = "jeans" } = {}) {
     const g = new Group();
-    figure(g, { shirt, pants, hair, sit });
+    const inner = new Group();
+    g.add(inner);
+    const rig = figure(inner, { shirt, pants, hair, sit, vest, top, pantsStyle });
+    g.userData.rig = rig;
+    g.userData.sit = !!sit;
     return g;
   }
   function createPlayer() {
@@ -21502,13 +23210,17 @@ void main() {
     torso = parts.torso;
     armL = parts.armL;
     armR = parts.armR;
-    head = parts.head;
+    head = parts.headMesh;
     nose = parts.nose;
     hood = parts.hood;
     lapelL = parts.lapelL;
     lapelR = parts.lapelR;
     pocket = parts.pocket;
     hairMount = parts.hairMount;
+    shinL = parts.shinL;
+    shinR = parts.shinR;
+    sleeveL = parts.sleeveL;
+    sleeveR = parts.sleeveR;
     applyStyle();
     scene.add(root);
     root.traverse((obj) => {
@@ -21519,11 +23231,17 @@ void main() {
     if (!torso) return;
     const s = state.style;
     torso.material = toon(s.topColor);
-    legL.material = toon(s.pantsColor);
-    legR.material = toon(s.pantsColor);
-    torso.scale.set(1, 1, 1);
-    if (s.top === "hoodie" || s.top === "jacket") torso.scale.set(1.14, 1.06, 1.2);
-    if (s.top === "tank") torso.scale.set(0.82, 1, 0.84);
+    legL.children[0].material = toon(s.pantsColor);
+    legR.children[0].material = toon(s.pantsColor);
+    torso.scale.set(1.22, 0.82, 1.02);
+    if (s.top === "hoodie" || s.top === "jacket") torso.scale.set(1.34, 0.9, 1.16);
+    if (s.top === "tank") torso.scale.set(1.02, 0.82, 0.9);
+    if (sleeveL) {
+      sleeveL.material = toon(s.topColor);
+      sleeveR.material = toon(s.topColor);
+      sleeveL.visible = s.top !== "tank";
+      sleeveR.visible = s.top !== "tank";
+    }
     if (hood) {
       hood.visible = s.top === "hoodie";
       hood.material = toon(s.topColor);
@@ -21613,13 +23331,20 @@ void main() {
     }
     g.fillStyle = SKIN;
     g.beginPath();
-    g.arc(48, 36, 14, 0, Math.PI * 2);
+    g.ellipse(48, 38, 18, 20, 0, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = "#fffefb";
+    g.beginPath();
+    g.ellipse(40, 38, 6.2, 7.2, 0, 0, Math.PI * 2);
+    g.ellipse(56, 38, 6.2, 7.2, 0, 0, Math.PI * 2);
     g.fill();
     g.fillStyle = "#1a1220";
     g.beginPath();
-    g.arc(43, 36, 2.2, 0, Math.PI * 2);
-    g.arc(53, 36, 2.2, 0, Math.PI * 2);
+    g.arc(41, 38, 2, 0, Math.PI * 2);
+    g.arc(57, 38, 2, 0, Math.PI * 2);
     g.fill();
+    g.fillStyle = "#c45b6a";
+    g.fillRect(44, 48, 8, 2.4);
     g.fillStyle = hair === "cap" ? CAP_RED : HAIR_INK;
     if (hair === "buzz") {
       g.beginPath();
@@ -21720,11 +23445,8 @@ void main() {
     }
     const moving = wish.lengthSq() > 0.04 && body.grounded;
     takeStep(dt, moving, running, body.tag);
-    const swing = moving ? Math.sin(state.clock * (running ? 14 : 8)) : 0;
-    armL.rotation.x = swing * 0.7;
-    armR.rotation.x = -swing * 0.7;
-    visual.position.y = moving ? Math.abs(Math.sin(state.clock * (running ? 14 : 8))) * 0.05 : 0;
-    visual.rotation.x = 0;
+    const clip = !moving ? "idle" : running ? "run" : "walk";
+    poseFigure(visual, clip, state.clock);
     syncMesh();
   }
   function tickSwim(input, dt) {
@@ -21745,7 +23467,7 @@ void main() {
     body.water = hit.water || isWater(body.pos.x, body.pos.z);
     if (body.grounded && !isWater(body.pos.x, body.pos.z)) {
       state.mode = "foot";
-      visual.rotation.x = 0;
+      poseFigure(visual, "idle", state.clock);
     }
     if (under) {
       const drain = state.scuba ? 1 / 72 : 1 / 26;
@@ -21758,7 +23480,7 @@ void main() {
     } else {
       state.oxygen = Math.min(1, state.oxygen + 0.45 * dt);
     }
-    visual.rotation.x = under ? 1.05 : 0.7;
+    poseFigure(visual, "swim", state.clock);
     takeStep(dt, wish.lengthSq() > 0.02, false, "water");
     syncMesh();
   }
@@ -21783,7 +23505,7 @@ void main() {
     const driving = state.mode === "drive" || state.mode === "boat";
     const dist = state.interior ? 3.3 : driving ? 7.6 : state.mode === "swim" ? 4.6 : orbit.dist;
     const look = driving && state.vehicle ? state.vehicle.root.position : body.pos;
-    lookTarget.set(look.x, look.y + (driving ? 1.1 : 1.35), look.z);
+    lookTarget.set(look.x, look.y + (driving ? 1.1 : state.mode === "swim" ? 0.7 : 1.25), look.z);
     const cp = Math.cos(orbit.pitch);
     const sp = Math.sin(orbit.pitch);
     const sy = Math.sin(orbit.yaw);
@@ -21817,7 +23539,7 @@ void main() {
     camera2.position.copy(camDesired);
     camera2.lookAt(lookTarget);
   }
-  var RADIUS, HEIGHT, GRAVITY, root, visual, nose, head, hairMount, torso, legL, legR, armL, armR, hood, lapelL, lapelR, pocket, orbit, camFwd, camRight, wish, lookTarget, camDesired, rayOrigin, rayDir, raycaster, HAIR_LOOKS, TOP_LOOKS, PANTS_LOOKS, SKIN, HAIR_INK, CAP_RED, thumbCache, camera2;
+  var RADIUS, HEIGHT, GRAVITY, root, visual, nose, head, hairMount, torso, legL, legR, armL, armR, hood, lapelL, lapelR, pocket, shinL, shinR, sleeveL, sleeveR, orbit, camFwd, camRight, wish, lookTarget, camDesired, rayOrigin, rayDir, raycaster, HAIR_LOOKS, TOP_LOOKS, PANTS_LOOKS, SKIN, HAIR_INK, CAP_RED, EYE_WHITE, PUPIL, thumbCache, camera2;
   var init_player = __esm({
     "src/player.js"() {
       init_three_module();
@@ -21842,6 +23564,10 @@ void main() {
       lapelL = null;
       lapelR = null;
       pocket = null;
+      shinL = null;
+      shinR = null;
+      sleeveL = null;
+      sleeveR = null;
       orbit = { yaw: 0, pitch: 0.32, dist: 5.4 };
       camFwd = new Vector3();
       camRight = new Vector3();
@@ -21876,6 +23602,8 @@ void main() {
       SKIN = "#f2b48a";
       HAIR_INK = "#2a2118";
       CAP_RED = "#ff5d6c";
+      EYE_WHITE = new MeshBasicMaterial({ color: "#fffefb" });
+      PUPIL = new MeshBasicMaterial({ color: "#1a1220" });
       thumbCache = /* @__PURE__ */ new Map();
       camera2 = null;
     }
@@ -22019,10 +23747,11 @@ void main() {
   }
   function addNpcRider(v) {
     const rider = makePerson({
-      shirt: v.def.police ? "#f4f7fb" : "#ffd24a",
+      shirt: v.def.police ? "#243e78" : "#ffd24a",
       pants: v.def.police ? "#1a2744" : "#24315c",
       hair: v.def.police ? "cap" : ["buzz", "mop", "spikes", "bun"][seq % 4],
-      sit: true
+      sit: true,
+      vest: !!v.def.police
     });
     const sc = v.def.kind === "car" ? 0.64 : v.def.kind === "boat" ? 0.72 : 0.88;
     rider.scale.setScalar(sc);
@@ -22205,16 +23934,21 @@ void main() {
   }
   function tickTraffic(dt) {
     for (const v of vehicles) {
-      if (v.dead || v.driver === "player" || !v.ai) continue;
-      const wp = v.ai.points;
-      const target = wp[v.ai.i];
+      if (v.dead || v.driver === "player" || !v.ai || !v.ai.next) continue;
+      const target = ROAD_NODES[v.ai.next];
+      if (!target) continue;
       v.root.updateMatrixWorld(true);
       fwd.set(0, 0, -1).applyQuaternion(v.root.quaternion);
       const dx = target.x - v.root.position.x;
       const dz = target.z - v.root.position.z;
       const dist = Math.hypot(dx, dz);
-      if (dist < 3) {
-        v.ai.i = (v.ai.i + 1) % wp.length;
+      if (dist < 4.5) {
+        const arrived = v.ai.next;
+        const turn = !v.ai.turned;
+        const nxt = nextRoad(v.ai.from, arrived, turn);
+        if (turn) v.ai.turned = true;
+        v.ai.from = arrived;
+        v.ai.next = nxt;
         continue;
       }
       const len = dist || 1;
@@ -22223,7 +23957,7 @@ void main() {
       side.crossVectors(fwd, new Vector3(0, 1, 0));
       const steer = MathUtils.clamp(tx * side.x + tz * side.z, -1, 1);
       const ahead = tx * fwd.x + tz * fwd.z;
-      tickDriveAI(v, ahead > 0 ? 0.7 : 0.2, steer, dt);
+      tickDriveAI(v, ahead > 0 ? 0.75 : 0.15, steer, dt);
     }
   }
   function tickDriveAI(v, throttle, steer, dt) {
@@ -22259,20 +23993,26 @@ void main() {
       dist: Math.hypot(v.root.position.x - pos.x, v.root.position.z - pos.z)
     });
   }
-  function spawnTownTraffic() {
-    const spots2 = [
-      ["dustbin", -80, 48, 0],
-      ["mallard", 20, 48, Math.PI],
-      ["comet", 80, -16, Math.PI / 2],
-      ["bramble", -40, -16, -Math.PI / 2],
-      ["pipe", 50, 48, 0]
-    ];
-    spots2.forEach((s, i) => {
-      spawnVehicle(s[0], s[1], s[2], s[3], {
-        driver: "npc",
-        ai: { points: LOOP, i: i % LOOP.length }
-      });
+  function spawnOnEdge(defId, fromId, toId, along) {
+    const a = ROAD_NODES[fromId];
+    const b = ROAD_NODES[toId];
+    if (!a || !b) return;
+    const x = a.x + (b.x - a.x) * along;
+    const z = a.z + (b.z - a.z) * along;
+    const yaw = yawToFace(b.x - a.x, b.z - a.z);
+    spawnVehicle(defId, x, z, yaw, {
+      driver: "npc",
+      ai: { from: fromId, next: toId, turned: false }
     });
+  }
+  function spawnTownTraffic() {
+    spawnOnEdge("dustbin", "m4", "m5", 0.86);
+    spawnOnEdge("mallard", "n4", "n3", 0.8);
+    spawnOnEdge("comet", "s5", "m5", 0.82);
+    spawnOnEdge("bramble", "m2", "m1", 0.78);
+    spawnOnEdge("pipe", "m7", "n7", 0.7);
+    spawnOnEdge("hornet", "f5", "f4", 0.75);
+    spawnOnEdge("kingcab", "n2", "n1", 0.84);
   }
   function spawnLots() {
     const cars = [
@@ -22313,7 +24053,7 @@ void main() {
   function horn2() {
     if (state.mode === "drive" || state.mode === "boat") horn();
   }
-  var CATALOG, vehicles, seq, fwd, side, seatWorld, LOOP;
+  var CATALOG, vehicles, seq, fwd, side, seatWorld;
   var init_vehicles = __esm({
     "src/vehicles.js"() {
       init_three_module();
@@ -22342,14 +24082,6 @@ void main() {
       fwd = new Vector3();
       side = new Vector3();
       seatWorld = new Vector3();
-      LOOP = [
-        { x: -100, z: 48 },
-        { x: 130, z: 48 },
-        { x: 80, z: 48 },
-        { x: 80, z: -16 },
-        { x: -100, z: -16 },
-        { x: -100, z: 48 }
-      ];
     }
   });
 
@@ -22695,7 +24427,11 @@ void main() {
   }
   function at(id) {
     const p = person(id);
-    if (!p) return { x: 0, y: 0, z: 0 };
+    if (!p || !p.mesh) return { x: 0, y: 0, z: 0 };
+    if (p.interior && rooms[p.interior]) {
+      const o = rooms[p.interior].outside;
+      return { x: o.x, y: 0, z: o.z };
+    }
     return { x: p.mesh.position.x, y: p.mesh.position.y, z: p.mesh.position.z };
   }
   function tick2(dt) {
@@ -22713,6 +24449,7 @@ void main() {
     for (const p of people) {
       if (p.cool > 0) p.cool -= dt;
       if (p.mesh && p.y !== void 0 && !p.interior) p.mesh.position.y = p.y;
+      if (p.mesh && !p.down) poseFigure(p.mesh, "idle", state.clock + (p.lx || 0));
     }
     if (race) {
       race.t += dt;
@@ -23010,11 +24747,16 @@ void main() {
   }
   function setupNewGame() {
     state.interior = "trailer";
-    const spawn = rooms.trailer.spawn;
-    body.pos.copy(spawn);
+    const room = rooms.trailer;
+    body.pos.copy(room.spawn);
     body.vel.set(0, 0, 0);
-    body.yaw = 0;
+    body.yaw = room.spawnYaw;
     state.mode = "foot";
+    state.pin = null;
+    state.mugAt = -1e5;
+    state.mapOpen = false;
+    orbit.yaw = body.yaw;
+    if (root) root.rotation.y = body.yaw;
   }
   function introIfNeeded() {
     if (!state.flags.metRen) api.say(renTalk());
@@ -23129,8 +24871,8 @@ void main() {
         if (z < -40) break;
         continue;
       }
-      if (z > -20 && Math.abs(z - 48) < 6) break;
-      if (Math.abs(z + 16) < 6) break;
+      if (isWater(x, z)) continue;
+      if (Math.abs(z - 48) < 6 || Math.abs(z + 16) < 6 || Math.abs(z - 120) < 6 || Math.abs(z - 180) < 6) break;
     }
     if (boat) {
       x = Math.max(-40, Math.min(140, x));
@@ -23497,35 +25239,113 @@ void main() {
     }
     for (const ped of peds) {
       if (ped.down) continue;
-      ped.phase += dt;
-      const home = ped.home;
-      ped.mesh.position.x = home.x + Math.sin(ped.phase * 0.35) * 6;
-      ped.mesh.position.z = home.z;
-      const moving = 1;
-      ped.mesh.rotation.y = Math.cos(ped.phase * 0.35) > 0 ? Math.PI : 0;
+      const path = ped.path;
+      if (!path || path.length < 2) continue;
+      const target = path[ped.i];
+      const dx = target.x - ped.mesh.position.x;
+      const dz = target.z - ped.mesh.position.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.55) {
+        ped.i += ped.dir;
+        if (ped.i >= path.length || ped.i < 0) {
+          ped.dir *= -1;
+          ped.i += ped.dir;
+        }
+        continue;
+      }
+      const step = Math.min(dist, (ped.mugger ? 1.35 : 1.55) * dt);
+      ped.mesh.position.x += dx / dist * step;
+      ped.mesh.position.z += dz / dist * step;
+      ped.mesh.rotation.y = yawToFace(dx, dz);
+      poseFigure(ped.mesh, "walk", state.clock + ped.phase);
+    }
+    tryMug();
+  }
+  function tryMug() {
+    if (state.interior || state.mode === "drive" || state.mode === "boat") return;
+    if (!inRough(body.pos.x, body.pos.z)) return;
+    if (state.clock - state.mugAt < MUG_COOLDOWN) return;
+    for (const ped of peds) {
+      if (!ped.mugger || ped.down) continue;
+      const d = Math.hypot(ped.mesh.position.x - body.pos.x, ped.mesh.position.z - body.pos.z);
+      if (d > 2.6) continue;
+      const take = Math.floor(state.cash * 0.1);
+      state.cash -= take;
+      state.mugAt = state.clock;
+      if (take > 0) api.toast("Someone from the Cut takes $" + take + ".");
+      else api.toast("They check your pockets. Nothing there.");
+      return;
     }
   }
   function spawnPeds(makePerson2) {
-    const homes = [
-      { x: -20, z: 56 },
-      { x: 24, z: 40 },
-      { x: 70, z: 56 },
-      { x: -70, z: 40 },
-      { x: 110, z: -10 },
-      { x: 8, z: 56 }
+    const specs = [
+      {
+        path: [{ x: 10, z: 56 }, { x: 36, z: 56 }, { x: 36, z: 68 }],
+        shirt: "#ffd24a",
+        hair: "mop",
+        line: "Nice scooter. It sounds like a wasp with a mortgage."
+      },
+      {
+        path: [{ x: -24, z: 40 }, { x: -24, z: 58 }, { x: -8, z: 58 }],
+        shirt: "#7decc3",
+        hair: "bun",
+        line: "The tower is for people who alphabetize their spices."
+      },
+      {
+        path: [{ x: 96, z: 56 }, { x: 124, z: 56 }, { x: 124, z: 70 }],
+        shirt: "#ff8ab8",
+        hair: "cap",
+        line: "I am walking. This is the whole personality."
+      },
+      {
+        path: [{ x: 108, z: -8 }, { x: 128, z: -8 }, { x: 128, z: 4 }],
+        shirt: "#c9b6ff",
+        hair: "buzz",
+        line: "Don't swim past the red buoy. Brine lost a cooler, not a customer."
+      },
+      {
+        path: [{ x: 176, z: 70 }, { x: 200, z: 70 }, { x: 200, z: 90 }],
+        shirt: "#f4efe4",
+        hair: "spikes",
+        line: "Hillcrest rakes the lawn. That is the whole law."
+      },
+      {
+        path: [{ x: -200, z: 70 }, { x: -176, z: 70 }, { x: -176, z: 92 }],
+        shirt: "#e07a3d",
+        hair: "mop",
+        mugger: true,
+        line: "Keep walking. The Cut has a fee."
+      },
+      {
+        path: [{ x: -224, z: 96 }, { x: -200, z: 96 }, { x: -200, z: 118 }],
+        shirt: "#6b4a32",
+        hair: "buzz",
+        mugger: true,
+        line: "Empty pockets are a personal failure."
+      },
+      {
+        path: [{ x: -230, z: 140 }, { x: -210, z: 156 }, { x: -190, z: 156 }],
+        shirt: "#5c5a52",
+        hair: "cap",
+        mugger: true,
+        line: "You blinked. That was the transaction."
+      }
     ];
-    const lines = [
-      "Nice scooter. It sounds like a wasp with a mortgage.",
-      "The tower is for people who alphabetize their spices.",
-      "I am walking. This is the whole personality.",
-      "Don't swim past the red buoy. Brine lost a cooler, not a customer.",
-      "Gull Savings has lollipops. That is the review.",
-      "If you hear a siren, I was never here. I was also never there."
-    ];
-    homes.forEach((home, i) => {
-      const mesh = makePerson2({ shirt: ["#ffd24a", "#7decc3", "#ff8ab8", "#c9b6ff", "#f4efe4", "#e07a3d"][i], hair: ["mop", "bun", "cap", "buzz", "spikes", "mop"][i] });
-      mesh.position.set(home.x, 0, home.z);
-      const ped = { mesh, home, hp: 20, down: false, phase: i, line: lines[i] };
+    specs.forEach((spec, i) => {
+      const mesh = makePerson2({ shirt: spec.shirt, hair: spec.hair, pants: "#24315c" });
+      const start = spec.path[0];
+      mesh.position.set(start.x, 0, start.z);
+      const ped = {
+        mesh,
+        path: spec.path,
+        i: 1,
+        dir: 1,
+        hp: 20,
+        down: false,
+        phase: i * 0.7,
+        line: spec.line,
+        mugger: !!spec.mugger
+      };
       mesh.userData.ped = ped;
       scene.add(mesh);
       peds.push(ped);
@@ -23550,7 +25370,7 @@ void main() {
       lines: [ped.line]
     });
   }
-  var peds, cops, flashes, raycaster2, aimPoint, muzzle, shotDir, camPos, camDir, face, camera3, shotCooldown, seenShot, boatCop, GUNS, HOT_KEYS;
+  var MUG_COOLDOWN, peds, cops, flashes, raycaster2, aimPoint, muzzle, shotDir, camPos, camDir, face, camera3, shotCooldown, seenShot, boatCop, GUNS, HOT_KEYS;
   var init_crime = __esm({
     "src/crime.js"() {
       init_three_module();
@@ -23561,6 +25381,8 @@ void main() {
       init_vehicles();
       init_player();
       init_story();
+      init_collide();
+      MUG_COOLDOWN = 30 * 60;
       peds = [];
       cops = [];
       flashes = [];
@@ -23592,6 +25414,7 @@ void main() {
       init_api();
       init_audio();
       init_world();
+      init_collide();
       init_player();
       init_vehicles();
       init_crime();
@@ -23628,8 +25451,11 @@ void main() {
           if (!r || state.vehicle) return;
           state.interior = id;
           body.pos.copy(r.spawn);
+          body.yaw = r.spawnYaw ?? Math.PI;
           body.vel.set(0, 0, 0);
           state.mode = "foot";
+          root.rotation.y = body.yaw;
+          orbit.yaw = body.yaw;
           placeCameraImmediate();
         };
         api.exitRoom = () => {
@@ -23644,8 +25470,11 @@ void main() {
           }
           state.interior = null;
           body.pos.set(r.outside.x, 0, r.outside.z);
+          body.yaw = r.outside.yaw || 0;
           body.vel.set(0, 0, 0);
           state.mode = "foot";
+          root.rotation.y = body.yaw;
+          orbit.yaw = body.yaw;
           placeCameraImmediate();
         };
         api.dropCargo = dropCargo;
@@ -23813,7 +25642,7 @@ void main() {
         tick2(dt);
         tickWorld(state.clock);
         const here = state.interior && rooms[state.interior] ? rooms[state.interior].outside : body.pos;
-        const shore = Math.max(0, 1 - Math.abs(here.z + 32) / 28);
+        const shore = Math.max(0, 1 - Math.abs(here.z + 34) / 28);
         tick(dt, {
           kind: state.vehicle && (state.mode === "drive" || state.mode === "boat") ? state.vehicle.def.kind : null,
           speed: playerSpeed(),
@@ -23856,31 +25685,152 @@ void main() {
         document.body.classList.toggle("hurt", state.hurt > 0);
         state.hurt = Math.max(0, state.hurt - 0.016);
       }
-      function drawMap(obj) {
+      function hereOnMap() {
+        if (state.interior && rooms[state.interior]) return rooms[state.interior].outside;
+        return body.pos;
+      }
+      function missionMark(obj) {
+        if (!obj || obj.x == null || Math.abs(obj.x) > 500) return null;
+        return { x: obj.x, z: obj.z };
+      }
+      function drawMarker(g, x, y, color, r) {
+        g.fillStyle = color;
+        g.beginPath();
+        g.arc(x, y, r, 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = "#14202b";
+        g.lineWidth = 2;
+        g.stroke();
+      }
+      function drawPlayer(g, x, y, yaw, r) {
+        const fx = -Math.sin(yaw);
+        const fz = -Math.cos(yaw);
+        const dx = fx;
+        const dy = -fz;
+        g.save();
+        g.translate(x, y);
+        g.rotate(Math.atan2(dy, dx));
+        g.fillStyle = "#ff5d6c";
+        g.beginPath();
+        g.moveTo(r + 3, 0);
+        g.lineTo(-r, r * 0.7);
+        g.lineTo(-r, -r * 0.7);
+        g.closePath();
+        g.fill();
+        g.restore();
+      }
+      function drawTown(g, X, Y, span) {
+        g.fillStyle = "#1c4e86";
+        g.fillRect(0, 0, span.w, span.h);
+        g.fillStyle = "#6fbf63";
+        g.fillRect(X(BOUNDS.minX), Y(BOUNDS.maxZ), X(BOUNDS.maxX) - X(BOUNDS.minX), Y(-34) - Y(BOUNDS.maxZ));
+        g.fillStyle = "#c4a574";
+        g.fillRect(X(-210), Y(200), X(-150) - X(-210), Y(20) - Y(200));
+        g.fillStyle = "#b7e39a";
+        g.fillRect(X(160), Y(210), X(260) - X(160), Y(48) - Y(210));
+        g.fillStyle = "#e6c98a";
+        g.fillRect(X(-130), Y(-18), X(150) - X(-130), Y(-34) - Y(-18));
+        g.fillStyle = "#3d4452";
+        const roads = [
+          [-230, 48, 255, 48],
+          [-230, -16, 145, -16],
+          [-230, 120, 255, 120],
+          [-230, 180, 255, 180],
+          [0, -24, 0, 210],
+          [80, -24, 80, 210],
+          [-120, -24, -120, 210],
+          [-160, -24, -160, 210],
+          [-210, -24, -210, 210],
+          [190, 40, 190, 210],
+          [240, 40, 240, 210]
+        ];
+        g.lineWidth = Math.max(2, span.road || 3);
+        g.strokeStyle = "#3d4452";
+        g.lineCap = "round";
+        for (const [x1, z1, x2, z2] of roads) {
+          g.beginPath();
+          g.moveTo(X(x1), Y(z1));
+          g.lineTo(X(x2), Y(z2));
+          g.stroke();
+        }
+        for (const mark of landmarks) {
+          const col = mark.kind === "police" ? "#3aa0ff" : mark.kind === "nice" ? "#f4efe4" : mark.kind === "rough" ? "#8a5a44" : "#ffd24a";
+          drawMarker(g, X(mark.x), Y(mark.z), col, span.dot || 3);
+        }
+      }
+      function drawMinimap(obj) {
         const c = $("minimap");
+        if (!c) return;
         const g = c.getContext("2d");
         const W = c.width;
         const H = c.height;
-        const X = (x) => (x + 130) / 310 * W;
-        const Y = (z) => (z + 165) / 310 * H;
-        g.fillStyle = "#1c4e86";
-        g.fillRect(0, 0, W, H);
-        g.fillStyle = "#6fbf63";
-        g.fillRect(0, Y(-32), W, H);
-        g.fillStyle = "#3d4452";
-        g.fillRect(X(-125), Y(44), X(155) - X(-125), Y(52) - Y(44));
-        g.fillRect(X(-125), Y(-20), X(148) - X(-125), Y(-12) - Y(-20));
-        const here = state.interior && rooms[state.interior] ? rooms[state.interior].outside : body.pos;
-        if (obj && obj.x != null && Math.abs(obj.x) < 500) {
-          g.fillStyle = "#ffd24a";
-          g.beginPath();
-          g.arc(X(obj.x), Y(obj.z), 4, 0, Math.PI * 2);
-          g.fill();
+        const here = hereOnMap();
+        const reach = 70;
+        const scale = W * 0.46 / reach;
+        const X = (x) => W / 2 + (x - here.x) * scale;
+        const Y = (z) => H / 2 - (z - here.z) * scale;
+        drawTown(g, X, Y, { w: W, h: H, road: 4, dot: 3 });
+        const job = missionMark(obj);
+        const spot = (x, z) => {
+          let sx = X(x);
+          let sy = Y(z);
+          const dx = sx - W / 2;
+          const dy = sy - H / 2;
+          const lim = W * 0.4;
+          const d = Math.hypot(dx, dy) || 1;
+          if (d > lim) {
+            sx = W / 2 + dx / d * lim;
+            sy = H / 2 + dy / d * lim;
+          }
+          return [sx, sy];
+        };
+        if (job) {
+          const [x, y] = spot(job.x, job.z);
+          drawMarker(g, x, y, "#ffe14a", 5);
         }
-        g.fillStyle = "#ff5d6c";
-        g.beginPath();
-        g.arc(X(here.x), Y(here.z), 3.5, 0, Math.PI * 2);
-        g.fill();
+        if (state.pin) {
+          const [x, y] = spot(state.pin.x, state.pin.z);
+          drawMarker(g, x, y, "#c026d4", 5);
+        }
+        drawPlayer(g, W / 2, H / 2, body.yaw, 6);
+        g.fillStyle = "#ffd24a";
+        g.font = "700 16px sans-serif";
+        g.fillText("M", 8, 20);
+      }
+      function drawFullMap(obj) {
+        const c = $("mapCanvas");
+        if (!c || state.mapOpen !== true) return;
+        const g = c.getContext("2d");
+        const W = c.width;
+        const H = c.height;
+        const X = (x) => (x - BOUNDS.minX) / (BOUNDS.maxX - BOUNDS.minX) * W;
+        const Y = (z) => (BOUNDS.maxZ - z) / (BOUNDS.maxZ - BOUNDS.minZ) * H;
+        drawTown(g, X, Y, { w: W, h: H, road: 5, dot: 5 });
+        const here = hereOnMap();
+        const job = missionMark(obj);
+        if (job) drawMarker(g, X(job.x), Y(job.z), "#ffe14a", 8);
+        if (state.pin) drawMarker(g, X(state.pin.x), Y(state.pin.z), "#c026d4", 8);
+        drawPlayer(g, X(here.x), Y(here.z), body.yaw, 8);
+      }
+      function drawMap(obj) {
+        drawMinimap(obj);
+        drawFullMap(obj);
+        const here = hereOnMap();
+        const job = missionMark(obj);
+        if (pinBeam) {
+          pinBeam.visible = !!(state.pin && !state.interior);
+          if (state.pin) pinBeam.position.set(state.pin.x, 0, state.pin.z);
+        }
+        if (jobBeam) {
+          jobBeam.visible = !!(job && !state.interior);
+          if (job) jobBeam.position.set(job.x, obj.y || 0, job.z);
+        }
+      }
+      function toggleMap() {
+        state.mapOpen = !state.mapOpen;
+        const node = $("map");
+        if (node) node.classList.toggle("hidden", !state.mapOpen);
+        if (state.mapOpen && document.exitPointerLock) document.exitPointerLock();
       }
       function frame(now) {
         const dt = Math.min(0.05, (now - last) / 1e3);
@@ -23896,7 +25846,7 @@ void main() {
           orbit.yaw += dt * 0.12;
           camera.position.set(Math.sin(orbit.yaw) * 28, 16, 48 + Math.cos(orbit.yaw) * 28);
           camera.lookAt(0, 2, 40);
-        } else if (!state.paused && !state.locked) {
+        } else if (!state.paused && !state.locked && !state.mapOpen) {
           sim(dt);
           updateCamera(dt, activeOccluders(state.interior));
           saveTick += dt;
@@ -23927,7 +25877,9 @@ void main() {
           cargo: state.cargo,
           interior: state.interior,
           pos: [body.pos.x, body.pos.y, body.pos.z],
-          yaw: body.yaw
+          yaw: body.yaw,
+          mugAt: state.mugAt,
+          pin: state.pin
         };
         localStorage.setItem(SAVE_KEY, JSON.stringify(data));
       }
@@ -23950,6 +25902,8 @@ void main() {
           gold: data.gold,
           cargo: data.cargo
         });
+        state.mugAt = typeof data.mugAt === "number" ? data.mugAt : -1e5;
+        state.pin = data.pin && typeof data.pin.x === "number" ? { x: data.pin.x, z: data.pin.z } : null;
         applyStyle();
         selectGun(data.gun || null);
         state.interior = data.interior;
@@ -23990,8 +25944,24 @@ void main() {
         });
       }
       function step(dt) {
-        if (!state.paused && !state.locked && !state.title) sim(dt);
+        if (!state.paused && !state.locked && !state.title && !state.mapOpen) sim(dt);
         updateCamera(dt, activeOccluders(state.interior));
+      }
+      var pinBeam = null;
+      var jobBeam = null;
+      function makeBeam(color) {
+        const g = new Group();
+        const pole = new Mesh(new CylinderGeometry(0.16, 0.16, 16, 6), new MeshBasicMaterial({ color }));
+        pole.position.y = 8;
+        const glow = new Mesh(new SphereGeometry(0.55, 8, 8), new MeshBasicMaterial({ color }));
+        glow.position.y = 16.4;
+        g.add(pole, glow);
+        g.visible = false;
+        g.traverse((obj) => {
+          obj.userData.noShot = true;
+        });
+        scene.add(g);
+        return g;
       }
       function boot() {
         build();
@@ -24004,7 +25974,22 @@ void main() {
         spawnLots();
         setupNewGame();
         wireApi();
+        pinBeam = makeBeam("#c026d4");
+        jobBeam = makeBeam("#ffe14a");
         document.body.prepend(renderer.domElement);
+        const mapCanvas = $("mapCanvas");
+        if (mapCanvas) {
+          mapCanvas.addEventListener("click", (e) => {
+            if (!state.mapOpen) return;
+            const rect = mapCanvas.getBoundingClientRect();
+            const u = (e.clientX - rect.left) / rect.width;
+            const v = (e.clientY - rect.top) / rect.height;
+            state.pin = {
+              x: BOUNDS.minX + u * (BOUNDS.maxX - BOUNDS.minX),
+              z: BOUNDS.maxZ - v * (BOUNDS.maxZ - BOUNDS.minZ)
+            };
+          });
+        }
         renderer.domElement.id = "game";
         const hasSave = !!localStorage.getItem(SAVE_KEY);
         $("continue").classList.toggle("hidden", !hasSave);
@@ -24086,6 +26071,14 @@ void main() {
       }
       function onPress(code) {
         if (state.title) return;
+        if (code === "KeyM" && !dlg && $("shop").classList.contains("hidden")) {
+          toggleMap();
+          return;
+        }
+        if (state.mapOpen) {
+          if (code === "Escape") toggleMap();
+          return;
+        }
         if (code === "Escape") {
           if (!$("shop").classList.contains("hidden")) {
             closeShop();
