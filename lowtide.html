@@ -22408,7 +22408,8 @@ void main() {
     scene = new Scene();
     scene.background = new Color("#79c8ff");
     scene.fog = new Fog("#79c8ff", 90, 360);
-    camera = new PerspectiveCamera(62, 1, 0.12, 500);
+    const aspect2 = window.innerWidth / Math.max(1, window.innerHeight);
+    camera = new PerspectiveCamera(62, aspect2, 0.12, 500);
     const shareBuild = typeof window !== "undefined" && window.LOWTIDE_SHARE === true;
     renderer = new WebGLRenderer({ antialias: shareBuild ? false : true });
     renderer.setPixelRatio(shareBuild ? 1 : Math.min(window.devicePixelRatio || 1, 1.75));
@@ -23500,46 +23501,240 @@ void main() {
   function bindCamera(cam) {
     camera2 = cam;
   }
-  function updateCamera(dt, occluders2) {
-    if (!camera2) return;
-    const driving = state.mode === "drive" || state.mode === "boat";
-    const dist = state.interior ? 3.3 : driving ? 7.6 : state.mode === "swim" ? 4.6 : orbit.dist;
-    const look = driving && state.vehicle ? state.vehicle.root.position : body.pos;
-    lookTarget.set(look.x, look.y + (driving ? 1.1 : state.mode === "swim" ? 0.7 : 1.25), look.z);
+  function cameraBlockers(occluders2) {
+    const list = [];
+    if (occluders2) for (let i = 0; i < occluders2.length; i++) list.push(occluders2[i]);
+    if (!scene) return list;
+    if (state.interior) {
+      const door = scene.getObjectByName("exit-" + state.interior);
+      if (door) list.push(door);
+      return list;
+    }
+    if (!entryDoors) {
+      entryDoors = [];
+      scene.traverse((obj) => {
+        if (obj.name && obj.name.indexOf("entry-") === 0) entryDoors.push(obj);
+      });
+    }
+    for (let i = 0; i < entryDoors.length; i++) list.push(entryDoors[i]);
+    return list;
+  }
+  function rayBlocked(from, to, blockers) {
+    if (!blockers.length) return false;
+    rayDir.copy(to).sub(from);
+    const len = rayDir.length();
+    if (len < 0.05) return false;
+    rayDir.multiplyScalar(1 / len);
+    raycaster.set(from, rayDir);
+    raycaster.far = len;
+    const hits = raycaster.intersectObjects(blockers, true);
+    for (let i = 0; i < hits.length; i++) {
+      if (hits[i].distance < len - 0.08) return true;
+    }
+    return false;
+  }
+  function buriedIn(point, blockers) {
+    for (let i = 0; i < blockers.length; i++) {
+      const rootMesh = blockers[i];
+      rootMesh.updateWorldMatrix(true, true);
+      let inside = false;
+      rootMesh.traverse((mesh) => {
+        if (inside || !mesh.geometry) return;
+        if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+        const bb = mesh.geometry.boundingBox;
+        if (!bb) return;
+        fitLocal.copy(point);
+        mesh.worldToLocal(fitLocal);
+        const pad = 0.05;
+        if (fitLocal.x > bb.min.x - pad && fitLocal.x < bb.max.x + pad && fitLocal.y > bb.min.y - pad && fitLocal.y < bb.max.y + pad && fitLocal.z > bb.min.z - pad && fitLocal.z < bb.max.z + pad) inside = true;
+      });
+      if (inside) return true;
+    }
+    return false;
+  }
+  function aboveFloor(pos) {
+    if (lookTarget.y < 0.25) return pos.y > lookTarget.y - 0.15;
+    return pos.y > 0.34;
+  }
+  function clearsBody(pos) {
+    const hy = body.pos.y + 1.4;
+    const dx = pos.x - body.pos.x;
+    const dy = pos.y - hy;
+    const dz = pos.z - body.pos.z;
+    if (dx * dx + dy * dy + dz * dz < 0.72 * 0.72) return false;
+    const ty = body.pos.y + 0.95;
+    const ddy = pos.y - ty;
+    if (dx * dx + ddy * ddy + dz * dz < 0.62 * 0.62) return false;
+    return true;
+  }
+  function bodyInFrame(camPos2, lookPos) {
+    fitForward.subVectors(lookPos, camPos2);
+    const dist = fitForward.length();
+    if (dist < 0.45) return false;
+    fitForward.multiplyScalar(1 / dist);
+    fitRight.crossVectors(fitForward, UP);
+    if (fitRight.lengthSq() < 1e-8) return false;
+    fitRight.normalize();
+    fitUp.crossVectors(fitRight, fitForward);
+    const aspect2 = camera2.aspect > 0.3 ? camera2.aspect : 1.6;
+    const tanV = Math.tan(camera2.fov * Math.PI / 180 / 2);
+    const tanH = tanV * Math.max(aspect2, 0.7);
+    const sy = Math.sin(body.yaw);
+    const cy = Math.cos(body.yaw);
+    for (let i = 0; i < BODY_CORNERS.length; i++) {
+      const lx = BODY_CORNERS[i][0];
+      const ly = BODY_CORNERS[i][1];
+      const lz = BODY_CORNERS[i][2];
+      const wx = body.pos.x + lx * cy + lz * sy;
+      const wy = body.pos.y + ly;
+      const wz = body.pos.z - lx * sy + lz * cy;
+      const vx = wx - camPos2.x;
+      const vy = wy - camPos2.y;
+      const vz = wz - camPos2.z;
+      const depth = vx * fitForward.x + vy * fitForward.y + vz * fitForward.z;
+      if (depth < camera2.near + 0.28) return false;
+      const rx = (vx * fitRight.x + vy * fitRight.y + vz * fitRight.z) / depth;
+      const uy = (vx * fitUp.x + vy * fitUp.y + vz * fitUp.z) / depth;
+      if (Math.abs(rx / tanH) > 0.9 || Math.abs(uy / tanV) > 0.9) return false;
+    }
+    return true;
+  }
+  function aimIdeal(anchor, lookY, dist) {
     const cp = Math.cos(orbit.pitch);
     const sp = Math.sin(orbit.pitch);
     const sy = Math.sin(orbit.yaw);
     const cy = Math.cos(orbit.yaw);
-    const lookFlatX = sy;
-    const lookFlatZ = -cy;
+    lookTarget.set(anchor.x, anchor.y + lookY, anchor.z);
     camDesired.set(
-      lookTarget.x - lookFlatX * dist * cp,
+      lookTarget.x - sy * dist * cp,
       lookTarget.y + dist * sp * 0.85 + 0.4,
-      lookTarget.z - lookFlatZ * dist * cp
+      lookTarget.z + cy * dist * cp
     );
-    rayOrigin.copy(lookTarget);
-    rayDir.copy(camDesired).sub(lookTarget);
-    const len = rayDir.length();
-    if (len > 1e-3 && occluders2 && occluders2.length) {
-      rayDir.multiplyScalar(1 / len);
-      raycaster.set(rayOrigin, rayDir);
-      raycaster.far = len;
-      const hits = raycaster.intersectObjects(occluders2, false);
-      if (hits.length && hits[0].distance < len) {
-        const pull = Math.max(0.45, hits[0].distance - 0.25);
-        camDesired.copy(lookTarget).addScaledVector(rayDir, pull);
+  }
+  function poseClear(pos, look, blockers, needFrame) {
+    if (!aboveFloor(pos)) return false;
+    if (!clearsBody(pos)) return false;
+    if (buriedIn(pos, blockers)) return false;
+    if (rayBlocked(look, pos, blockers)) return false;
+    if (needFrame && !bodyInFrame(pos, look)) return false;
+    return true;
+  }
+  function solveCamera(blockers) {
+    const driving = state.mode === "drive" || state.mode === "boat";
+    const swimming = state.mode === "swim";
+    const dist = state.interior ? 3.3 : driving ? 7.6 : swimming ? 4.6 : orbit.dist;
+    const anchor = driving && state.vehicle ? state.vehicle.root.position : body.pos;
+    const lookY = driving ? 1.1 : swimming ? 0.7 : 1.25;
+    const needFrame = !driving && !swimming;
+    aimIdeal(anchor, lookY, dist);
+    const idealFar = camDesired.distanceTo(lookTarget) > 2.6;
+    if (poseClear(camDesired, lookTarget, blockers, needFrame && !idealFar)) {
+      stickyKey = "";
+      return;
+    }
+    const faceX = Math.sin(orbit.yaw);
+    const faceZ = -Math.cos(orbit.yaw);
+    if (stickyKey) {
+      const parts = stickyKey.split("x");
+      const back = Number(parts[0]);
+      const height = Number(parts[1]);
+      const ly = Number(parts[2]);
+      fitCorner.set(anchor.x - faceX * back, anchor.y + height, anchor.z - faceZ * back);
+      lookTarget.set(anchor.x, anchor.y + ly, anchor.z);
+      if (poseClear(fitCorner, lookTarget, blockers, needFrame)) {
+        camDesired.copy(fitCorner);
+        return;
       }
     }
-    camera2.position.lerp(camDesired, 1 - Math.pow(8e-4, dt));
+    const backs = [4.6, 3.4, 2.5, 1.8, 1.35, 1.05, 0.8, 0.58, 0.4, 0.28, 0.18];
+    const heights = [1.7, 2.05, 2.35, 2.6, 2.8];
+    const looks = [1.2, 1, 0.85];
+    let bestScore = -1e9;
+    let bestKey = "";
+    let bestLookY = lookY;
+    const best = camTry;
+    let stickyScore = -1e9;
+    const stickyPos = stickyHold;
+    let stickyLook = lookY;
+    let haveSticky = false;
+    const near2 = preferCurrent && camera2.position.distanceTo(anchor) < 12;
+    for (let b = 0; b < backs.length; b++) {
+      for (let h = 0; h < heights.length; h++) {
+        for (let k = 0; k < looks.length; k++) {
+          const back = backs[b];
+          const height = heights[h];
+          const ly = looks[k];
+          const px2 = anchor.x - faceX * back;
+          const py2 = anchor.y + height;
+          const pz2 = anchor.z - faceZ * back;
+          fitCorner.set(px2, py2, pz2);
+          lookTarget.set(anchor.x, anchor.y + ly, anchor.z);
+          if (!poseClear(fitCorner, lookTarget, blockers, needFrame)) continue;
+          let score = back * 0.35 + ly * 0.05 - Math.abs(height - 2.2) * 0.04;
+          if (near2) score -= fitCorner.distanceTo(camera2.position) * 0.22;
+          const key = back + "x" + height + "x" + ly;
+          if (key === stickyKey) {
+            stickyScore = score;
+            stickyPos.copy(fitCorner);
+            stickyLook = ly;
+            haveSticky = true;
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            bestKey = key;
+            bestLookY = ly;
+            best.copy(fitCorner);
+          }
+        }
+      }
+    }
+    if (haveSticky && bestScore - stickyScore < 0.18) {
+      camDesired.copy(stickyPos);
+      lookTarget.set(anchor.x, anchor.y + stickyLook, anchor.z);
+      return;
+    }
+    if (bestScore > -1e8) {
+      stickyKey = bestKey;
+      camDesired.copy(best);
+      lookTarget.set(anchor.x, anchor.y + bestLookY, anchor.z);
+      return;
+    }
+    stickyKey = "";
+    camDesired.set(anchor.x - faceX * 0.22, Math.max(anchor.y + 2.15, 0.5), anchor.z - faceZ * 0.22);
+    if (lookTarget.y > 0.25 && camDesired.y < 0.4) camDesired.y = 0.4;
+    lookTarget.set(anchor.x, anchor.y + 0.9, anchor.z);
+  }
+  function updateCamera(dt, occluders2) {
+    if (!camera2) return;
+    const blockers = cameraBlockers(occluders2);
+    solveCamera(blockers);
+    const gap = camera2.position.distanceTo(camDesired);
+    if (gap > 1.35 || rayBlocked(camera2.position, camDesired, blockers)) {
+      camera2.position.copy(camDesired);
+    } else {
+      const step = Math.max(dt, 1e-3);
+      camera2.position.lerp(camDesired, 1 - Math.pow(8e-4, step));
+    }
     camera2.lookAt(lookTarget);
   }
-  function placeCameraImmediate() {
+  function placeCameraImmediate(occluders2) {
     if (!camera2) return;
-    updateCamera(1, []);
+    if (state.mode !== "drive" && state.mode !== "boat") snapPlayer();
+    const blockers = cameraBlockers(occluders2);
+    preferCurrent = false;
+    solveCamera(blockers);
+    preferCurrent = true;
     camera2.position.copy(camDesired);
     camera2.lookAt(lookTarget);
+    camera2.updateMatrixWorld(true);
   }
-  var RADIUS, HEIGHT, GRAVITY, root, visual, nose, head, hairMount, torso, legL, legR, armL, armR, hood, lapelL, lapelR, pocket, shinL, shinR, sleeveL, sleeveR, orbit, camFwd, camRight, wish, lookTarget, camDesired, rayOrigin, rayDir, raycaster, HAIR_LOOKS, TOP_LOOKS, PANTS_LOOKS, SKIN, HAIR_INK, CAP_RED, EYE_WHITE, PUPIL, thumbCache, camera2;
+  function framePlayer(occluders2) {
+    orbit.yaw = body.yaw;
+    orbit.pitch = 0.32;
+    stickyKey = "";
+    placeCameraImmediate(occluders2);
+  }
+  var RADIUS, HEIGHT, GRAVITY, root, visual, nose, head, hairMount, torso, legL, legR, armL, armR, hood, lapelL, lapelR, pocket, shinL, shinR, sleeveL, sleeveR, orbit, camFwd, camRight, wish, lookTarget, camDesired, rayDir, raycaster, fitForward, fitRight, fitUp, fitCorner, fitLocal, camTry, stickyHold, preferCurrent, BODY_CORNERS, entryDoors, stickyKey, HAIR_LOOKS, TOP_LOOKS, PANTS_LOOKS, SKIN, HAIR_INK, CAP_RED, EYE_WHITE, PUPIL, thumbCache, camera2;
   var init_player = __esm({
     "src/player.js"() {
       init_three_module();
@@ -23574,9 +23769,28 @@ void main() {
       wish = new Vector3();
       lookTarget = new Vector3();
       camDesired = new Vector3();
-      rayOrigin = new Vector3();
       rayDir = new Vector3();
       raycaster = new Raycaster();
+      fitForward = new Vector3();
+      fitRight = new Vector3();
+      fitUp = new Vector3();
+      fitCorner = new Vector3();
+      fitLocal = new Vector3();
+      camTry = new Vector3();
+      stickyHold = new Vector3();
+      preferCurrent = true;
+      BODY_CORNERS = [
+        [-0.46, 0.02, -0.4],
+        [0.46, 0.02, -0.4],
+        [-0.46, 0.02, 0.38],
+        [0.46, 0.02, 0.38],
+        [-0.4, 1.8, -0.38],
+        [0.4, 1.8, -0.38],
+        [-0.4, 1.8, 0.36],
+        [0.4, 1.8, 0.36]
+      ];
+      entryDoors = null;
+      stickyKey = "";
       HAIR_LOOKS = [
         { id: "buzz", name: "Buzz Cut" },
         { id: "mop", name: "Shag Mop" },
@@ -24756,7 +24970,11 @@ void main() {
     state.mugAt = -1e5;
     state.mapOpen = false;
     orbit.yaw = body.yaw;
-    if (root) root.rotation.y = body.yaw;
+    if (root) {
+      root.position.copy(body.pos);
+      root.rotation.y = body.yaw;
+      root.updateMatrixWorld(true);
+    }
   }
   function introIfNeeded() {
     if (!state.flags.metRen) api.say(renTalk());
@@ -25049,7 +25267,7 @@ void main() {
     state.interior = null;
     body.pos.set(-80, 0, 99);
     body.vel.set(0, 0, 0);
-    snapPlayer();
+    framePlayer(activeOccluders(null));
     api.toast("You woke up outside the trailer. They kept $" + fine + ".");
   }
   function tracer(from, to) {
@@ -25454,9 +25672,7 @@ void main() {
           body.yaw = r.spawnYaw ?? Math.PI;
           body.vel.set(0, 0, 0);
           state.mode = "foot";
-          root.rotation.y = body.yaw;
-          orbit.yaw = body.yaw;
-          placeCameraImmediate();
+          framePlayer(activeOccluders(id));
         };
         api.exitRoom = () => {
           const r = rooms[state.interior];
@@ -25473,9 +25689,7 @@ void main() {
           body.yaw = r.outside.yaw || 0;
           body.vel.set(0, 0, 0);
           state.mode = "foot";
-          root.rotation.y = body.yaw;
-          orbit.yaw = body.yaw;
-          placeCameraImmediate();
+          framePlayer(activeOccluders(null));
         };
         api.dropCargo = dropCargo;
         api.tryRob = tryRob;
@@ -25938,7 +26152,7 @@ void main() {
             if (!state.flags.metRen && !state.title) introIfNeeded();
           }, 400);
         }
-        placeCameraImmediate();
+        framePlayer(activeOccluders(state.interior));
         const lock = renderer.domElement.requestPointerLock?.();
         if (lock && typeof lock.catch === "function") lock.catch(() => {
         });
